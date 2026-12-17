@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.22.3",
+  "version": "7.23.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -20735,7 +20735,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
       if (_rMsgs !== messages) _regenScrubbed = _rMsgs;
     }
 
-    return {
+    return _localizeResult({
       ok: true,
       name: name,
       sex: sex,
@@ -20765,7 +20765,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
         '^Sex Baseline:\\s*.*$',
         '^Anatomy Snapshot:\\s*\\n(?:.*\\n)*?(?=\\n[A-Z]|\\n*$)',
       ],
-    };
+    }, state, rs);
   }
 
   // Phase 1: Snapshot state before processing for beat extraction
@@ -21241,7 +21241,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
 
   console.log('[XCW] Return: turn=' + state.turn + ' header=' + header.length + 'ch brief=' + brief.length + 'ch events=' + Object.keys(events).join(',') + ' inject=' + _injectArr.length + ' hardRules=' + (state._hardRules ? state._hardRules.length : 0) + ' beats=' + (state.storyBeats || []).length);
 
-  return {
+  return _localizeResult({
     ok: true,
     name: name,
     sex: sex,
@@ -21298,7 +21298,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
       '^Sex Baseline:\\s*.*$',
       '^Anatomy Snapshot:\\s*\\n(?:.*\\n)*?(?=\\n[A-Z]|\\n*$)',
     ]),
-  };
+  }, state, rs);
 }
 
 // v7.13.28 — stash the card-section strips on state, in readable form, so the debug
@@ -21884,6 +21884,178 @@ function _postTxCardText(text, state) {
     kept.splice(appearanceAt, 0, over.trim());
   }
   return kept.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// v7.23.0 — LOCAL PROSE MODE (Cody 2026-12-17: "No grok api atm and i want this to work on local";
+// "All the local llm has to do is prose"). A 12B local model copies whatever markup it is shown:
+// on a TX turn it echoed <tx-body>/<tx-arousal> (stats included), <scene_state>, even </character>.
+// Measured on Mag Mell 12B over ~60 replies (tmp/local-tx-test): with the SAME facts handed over as
+// plain prose, in noticing order, at the end of the user turn, tag leaks went to zero.
+// Scope: TX turns only. Every other turn is unchanged.
+//   - the transformation block becomes plain-prose beats (no tags, no stat keys)
+//   - the system prompt's tags become plain labels
+//   - no ## REQUIRED scene_state form and no '*' prefill on the TX turn
+var _LOCAL_PROSE_MODE = true;
+
+var _LP_LABEL = { bust: 'breasts', ass: 'backside', hips: 'hips', thighs: 'thighs', waist: 'waist', shoulders: 'shoulders',
+  hair: 'hair', skin: 'skin', voice: 'voice', face: 'face', height: 'height', weight: 'weight', build: 'build',
+  muscular: 'muscle', lips: 'lips', eyes: 'eyes' };
+var _LP_BEATS = [['first', ['bust', 'chest']], ['upper', ['shoulders', 'muscular', 'waist', 'arms']],
+  ['lower', ['hips', 'ass', 'thighs', 'legs']], ['size', ['height', 'weight', 'build']],
+  ['surface', ['hrt', 'skin', 'hair', 'face', 'lips', 'eyes', 'voice']], ['last', ['genitals']]];
+
+function _lpUnesc(s) {
+  return String(s || '').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+function _lpAttrs(s) {
+  var o = {}, re = /(\w+)="([^"]*)"/g, m;
+  while ((m = re.exec(s))) o[m[1]] = _lpUnesc(m[2]);
+  return o;
+}
+function _lpTag(tx, name) {
+  var m = tx.match(new RegExp('<' + name + '\\b[^>]*>([\\s\\S]*?)</' + name + '>'));
+  return m ? _lpUnesc(m[1].trim()) : '';
+}
+function _lpUnkey(s) {
+  return String(s || '').split('|').map(function (p) { return p.trim().replace(/^[A-Z]{3}:\s*/, ''); }).filter(Boolean);
+}
+function _lpCap(s) { s = String(s || '').trim(); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+function _lpEnd(s) { s = String(s || '').trim(); return /[.!?…]$/.test(s) ? s : s + '.'; }
+
+function _lpSentence(axis, a, frags, P) {
+  var frag = frags[0] || '', fr = a.from || '', to = a.to || '';
+  var tail = frag ? ': ' + frag + '.' : '.';
+  if (axis === 'height') {
+    var inch = a.inches || '';
+    if (/^-?\d+$/.test(inch)) {
+      var n = Math.abs(+inch);
+      var w = ({ 1: 'an inch', 2: 'a couple of inches', 3: 'about three inches', 4: 'about four inches', 5: 'about five inches', 6: 'about six inches' })[n] || ('about ' + n + ' inches');
+      return P.Subj + ' ' + (inch.charAt(0) === '-' ? 'shrinks' : 'grows') + ' ' + w + tail;
+    }
+    return P.Pos + ' height changes' + tail;
+  }
+  if (axis === 'weight') {
+    var mid = function (v) { var ns = (String(v).match(/\d+/g) || []).map(Number); return ns.length ? ns.reduce(function (x, y) { return x + y; }, 0) / ns.length : null; };
+    var a0 = mid(fr), a1 = mid(to);
+    if (a0 && a1 && Math.abs(a0 - a1) >= 4) {
+      var d = Math.round(Math.abs(a0 - a1) / 5) * 5;
+      return P.Subj + ' gets ' + (a1 < a0 ? 'lighter' : 'heavier') + ' by roughly ' + d + ' pounds' + tail;
+    }
+    return P.Pos + ' weight shifts' + tail;
+  }
+  if (axis === 'genitals') {
+    var parts = [];
+    Object.keys(a).forEach(function (k) {
+      var v = a[k];
+      if (v.indexOf('->') < 0) return;
+      var on = v.split('->').map(function (x) { return x.trim(); }), old = on[0], nw = on[1], nm = k.replace(/_/g, ' ');
+      if (old === 'none') parts.push(P.subj + ' gains ' + (/^[aeiou]/.test(nw) ? 'an ' : 'a ') + nw + ' ' + nm);
+      else if (nw === 'removed') parts.push(P.pos + ' ' + nm + ' disappears');
+      else parts.push(P.pos + ' ' + nm + (/s$/.test(nm) ? ' become ' : ' becomes ') + nw);
+    });
+    var extra = frags.slice(0, 2).map(function (f) { return _lpEnd(_lpCap(f)); }).join(' ');
+    return (P.Pos + ' genitals change' + (parts.length ? ': ' + parts.join('; ') : '') + '. ' + extra).trim();
+  }
+  if (axis === 'hrt') return 'The hormone work ' + P.pos + ' body had been doing reaches its end point' + tail;
+  if (axis === 'muscular') return (to === 'yes' || to === 'more' ? P.Subj + ' gains muscle' : P.Pos + ' muscle melts away') + tail;
+  var lab = _LP_LABEL[axis] || axis.replace(/_/g, ' ');
+  if (axis === 'hair' && /^(shoulder|chin|waist|hip|ear)$/.test(to)) to += '-length';
+  var pl = /s$/.test(lab);
+  if (fr && fr === to) return P.Pos + ' ' + lab + (pl ? ' stay ' : ' stays ') + to + ' and improve' + (pl ? '' : 's') + tail;
+  if (!fr || fr === 'unstated') return P.Pos + ' ' + lab + (pl ? ' become ' : ' becomes ') + to + tail;
+  return P.Pos + ' ' + lab + (pl ? ' go from ' : ' goes from ') + fr + ' to ' + to + tail;
+}
+
+// The engine's TX block (state._tx_user_block) as plain-prose beats.
+function _lpTxProse(tx, name, male) {
+  var P = male ? { Subj: 'He', subj: 'he', Pos: 'His', pos: 'his' } : { Subj: 'She', subj: 'she', Pos: 'Her', pos: 'her' };
+  var body = {}, order = [], re = /<tx-body axis="([a-z_]+)"([^>]*)>([\s\S]*?)<\/tx-body>/g, m;
+  while ((m = re.exec(tx))) {
+    body[m[1]] = [_lpAttrs(m[2]), m[3].split('|').map(function (f) { return _lpUnesc(f.trim()); }).filter(Boolean)];
+    order.push(m[1]);
+  }
+  var used = {}, beats = [];
+  _LP_BEATS.forEach(function (b) {
+    var s = [];
+    b[1].forEach(function (ax) { if (body[ax]) { s.push(_lpSentence(ax, body[ax][0], body[ax][1], P)); used[ax] = 1; } });
+    if (b[0] === 'first' && s.length && _lpTag(tx, 'chest-color')) s.push(_lpTag(tx, 'chest-color'));
+    if (b[0] === 'last' && s.length && _lpTag(tx, 'genital-color')) s.push(_lpTag(tx, 'genital-color'));
+    if (s.length) beats.push(s);
+  });
+  var rest = order.filter(function (ax) { return !used[ax]; }).map(function (ax) { return _lpSentence(ax, body[ax][0], body[ax][1], P); });
+  if (rest.length) beats.splice(body.genitals ? beats.length - 1 : beats.length, 0, rest);
+  // Anything else the block carries (rebirth, purple, antidote, user-transformation, ...): keep its
+  // words, drop its markup and stat keys, so nothing the engine decided is lost.
+  var other = tx.replace(/<tx-body[\s\S]*?<\/tx-body>/g, '')
+    .replace(/<(chest-color|genital-color|tx-felt|tx-portrait|tx-arousal|tx-identity|tx-reaction|tx-first|tx-direction)\b[\s\S]*?<\/\1>/g, '')
+    .replace(/\(Body this turn:[^)]*\)/g, '')
+    .replace(/<user-transformation[^>]*target-sex="([^"]*)"[^>]*\/>/g, ' You (the user) are transforming too, toward $1. ')
+    .replace(/<\/?[a-zA-Z][\w-]*\b[^>]*>/g, ' ').replace(/\b[A-Z]{3}:\s*/g, '').replace(/\s+/g, ' ').trim();
+  var feel = [];
+  if (_lpTag(tx, 'tx-first')) feel.push(_lpTag(tx, 'tx-first'));
+  var ident = _lpUnkey(_lpTag(tx, 'tx-identity'));
+  feel = feel.concat(ident.slice(Math.floor(ident.length / 2)).slice(0, 2));
+  feel = feel.concat(_lpUnkey(_lpTag(tx, 'tx-arousal')).slice(0, 1));
+  if (_lpTag(tx, 'tx-reaction')) feel.push(_lpTag(tx, 'tx-reaction'));
+  var lead = ['First', 'Then', 'Next', 'After that', 'Then', 'Then', 'Then'];
+  var paras = beats.map(function (b, i) {
+    var t = b.join(' ');
+    return (i === beats.length - 1 && beats.length > 1 ? 'Last' : lead[Math.min(i, lead.length - 1)]) + ', ' + t.charAt(0).toLowerCase() + t.slice(1);
+  });
+  var out = 'What happens in this reply: ' + name + "'s body transforms completely, start to finish, in " + paras.length + ' paragraphs, in this order.\n\n'
+    + paras.join('\n\n');
+  if (other) out += '\n\nAlso true this turn: ' + other;
+  if (feel.length) out += '\n\nHow ' + name + ' takes it: ' + feel.map(function (f) { return _lpEnd(_lpCap(f)); }).join(' ');
+  out += '\n\nWrite ' + name + "'s next reply as story prose only: first person, in " + name + "'s own voice and habits from the card, about 450 words. "
+    + 'Open mid-thought as the change hits. One paragraph per beat above, in order, each change woven into what '
+    + (male ? 'he' : 'she') + ' feels and does, then one or two closing lines in ' + (male ? 'his' : 'her') + ' voice to you. '
+    + 'No headings, no numbers, no lists, no tags, no stats, no notes after the story.';
+  return { text: out, beats: beats.length };
+}
+
+// The system prompt with its markup turned into plain labels (no tag for the model to close or copy).
+function _lpPlainSystem(sp) {
+  if (!sp) return sp;
+  var lab = function (attrs) { var a = _lpAttrs(attrs), nm = a.name || ''; delete a.name; delete a.pov;
+    var rest = Object.keys(a).filter(function (k) { return a[k]; }).map(function (k) { return k.replace(/_/g, ' ') + ' ' + a[k]; }).join(', ');
+    return { nm: nm, rest: rest }; };
+  var s = sp.replace(/<character\b([^>]*)>/g, function (_, at) { var l = lab(at);
+      return 'THE CHARACTER YOU PLAY: ' + l.nm + (l.rest ? ' (' + l.rest + ')' : '') + '. Write as ' + l.nm + ', first person.\n'; })
+    .replace(/<user\b([^>]*)>/g, function (_, at) { var l = lab(at);
+      return '\nTHE USER: ' + l.nm + (l.rest ? ' (' + l.rest + ')' : '') + '. Address the user as you, second person.\n'; })
+    .replace(/<([a-zA-Z][\w-]*)\b([^>\/]*)\/>/g, '')
+    .replace(/<([a-zA-Z][\w-]*)\b([^>]*)>/g, function (_, t) { return '\n' + t.replace(/[-_]/g, ' ').toUpperCase() + ':\n'; })
+    .replace(/<\/[a-zA-Z][\w-]*>/g, '\n');
+  return _lpUnesc(s).replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function _lpIsMale(state, rs) {
+  try {
+    var d = state._pill_descriptor_this_turn || state._pending_pill_desc || {};
+    var rule = ((rs && rs.pill_rules) || {})[d.color] || {};
+    return rule.form_sex === 'male';
+  } catch (e) { return false; }
+}
+
+// Applied to both processTurn returns. TX turns only.
+function _localizeResult(res, state, rs) {
+  try {
+    if (!_LOCAL_PROSE_MODE || (typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false)
+        || !res || !state || !state._tx_user_block) return res;   // XCW_LOCAL_PROSE=false: old tag block (tests, or a cloud model)
+    var name = res.name || 'She';
+    var prose = _lpTxProse(state._tx_user_block, name, _lpIsMale(state, rs));
+    res.inject = (res.inject || []).filter(function (x) {
+      return x && x.position !== 'prefill' && !/^## REQUIRED/.test(x.text || '') && !/<tx-|<transformation|<tx-direction/.test(x.text || '');
+    });
+    res.inject.push({ text: prose.text, position: 'after_last_user' });
+    res.systemPrompt = _lpPlainSystem(res.systemPrompt);
+    if (res.personaBlock) res.personaBlock = _lpPlainSystem(res.personaBlock);
+    res.priorityDirective = null;
+    state._local_prose_tx = { beats: prose.beats };
+  } catch (e) {
+    console.log('[LOCAL] localize failed, sending the normal block: ' + e);
+  }
+  return res;
 }
 
 function _buildInjectArray(header, state, rs) {

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.23.2",
+  "version": "7.24.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -21995,16 +21995,17 @@ function _lpTxProse(tx, name, male) {
     body[m[1]] = [_lpAttrs(m[2]), m[3].split('|').map(function (f) { return _lpUnesc(f.trim()); }).filter(Boolean)];
     order.push(m[1]);
   }
-  var used = {}, beats = [];
+  var used = {}, beats = [], beatAxes = [];
   _LP_BEATS.forEach(function (b) {
-    var s = [];
-    b[1].forEach(function (ax) { if (body[ax]) { s.push(_lpSentence(ax, body[ax][0], body[ax][1], P)); used[ax] = 1; } });
+    var s = [], a = [];
+    b[1].forEach(function (ax) { if (body[ax]) { s.push(_lpSentence(ax, body[ax][0], body[ax][1], P)); used[ax] = 1; a.push(ax); } });
     if (b[0] === 'first' && s.length && _lpTag(tx, 'chest-color')) s.push(_lpTag(tx, 'chest-color'));
     if (b[0] === 'last' && s.length && _lpTag(tx, 'genital-color')) s.push(_lpTag(tx, 'genital-color'));
-    if (s.length) beats.push(s);
+    if (s.length) { beats.push(s); beatAxes.push(a); }
   });
-  var rest = order.filter(function (ax) { return !used[ax]; }).map(function (ax) { return _lpSentence(ax, body[ax][0], body[ax][1], P); });
-  if (rest.length) beats.splice(body.genitals ? beats.length - 1 : beats.length, 0, rest);
+  var restAx = order.filter(function (ax) { return !used[ax]; });
+  var rest = restAx.map(function (ax) { return _lpSentence(ax, body[ax][0], body[ax][1], P); });
+  if (rest.length) { var at = body.genitals ? beats.length - 1 : beats.length; beats.splice(at, 0, rest); beatAxes.splice(at, 0, restAx); }
   // Anything else the block carries (rebirth, purple, antidote, user-transformation, ...): keep its
   // words, drop its markup and stat keys, so nothing the engine decided is lost.
   var other = tx.replace(/<tx-body[\s\S]*?<\/tx-body>/g, '')
@@ -22027,11 +22028,29 @@ function _lpTxProse(tx, name, male) {
     + paras.join('\n\n');
   if (other) out += '\n\nAlso true this turn: ' + other;
   if (feel.length) out += '\n\nHow ' + name + ' takes it: ' + feel.map(function (f) { return _lpEnd(_lpCap(f)); }).join(' ');
-  out += '\n\nWrite ' + name + "'s next reply as story prose only: first person, in " + name + "'s own voice and habits from the card, about 450 words. "
+  var _prof = (typeof globalThis !== 'undefined' && globalThis.XCW_PROFILE) || {};
+  var words = _prof.tx_words || 450;
+  out += '\n\nWrite ' + name + "'s next reply as story prose only: first person, in " + name + "'s own voice and habits from the card, about " + words + " words. "
     + 'Open mid-thought as the change hits. One paragraph per beat above, in order, each change woven into what '
     + (male ? 'he' : 'she') + ' feels and does, then one or two closing lines in ' + (male ? 'his' : 'her') + ' voice to you. '
     + 'No headings, no numbers, no lists, no tags, no stats, no notes after the story.';
-  return { text: out, beats: beats.length };
+  // v7.24.0 — a generation plan the extension can use to check a reply, repair it, or write it beat by
+  // beat (small local models). Everything the extension needs is prose here; it knows nothing X-Change.
+  var feelTxt = feel.map(function (f) { return _lpEnd(_lpCap(f)); }).join(' ');
+  var pw = Math.max(60, Math.round(words / Math.max(1, beats.length + 1)));
+  var plan = {
+    kind: 'transformation', name: name, words: words,
+    beats: beats.map(function (b, i) { return { axes: beatAxes[i] || [], text: b.join(' ') }; }),
+    beatNotes: beats.map(function (b, i) {
+      return 'Write the ' + (i === 0 ? 'first' : 'next') + ' paragraph of ' + name + "'s reply only: about " + pw + ' words, first person, present tense, in '
+        + name + "'s voice, the user is 'you'. " + (i === 0 ? 'Open mid-thought as the change hits. ' : 'Continue straight on from the paragraph before; do not repeat it. ')
+        + 'In this paragraph, this happens to ' + P.pos + ' body: ' + b.join(' ') + ' Show it through what ' + P.subj + ' feels, sees and does. '
+        + 'Prose only: no headings, no lists, no notes, and do not move on to other changes yet.';
+    }),
+    closingNote: 'Write the last paragraph of ' + name + "'s reply only: about " + Math.max(50, Math.round(pw * 0.8)) + ' words, first person, present tense, in ' + name + "'s voice. "
+      + 'The change is finished.' + (feelTxt ? ' How ' + P.subj + ' takes it: ' + feelTxt : '') + ' End with one or two lines ' + P.subj + ' says to you. Prose only.',
+  };
+  return { text: out, beats: beats.length, plan: plan };
 }
 
 // The system prompt with its markup turned into plain labels (no tag for the model to close or copy).
@@ -22073,10 +22092,34 @@ function _localizeResult(res, state, rs) {
     if (res.personaBlock) res.personaBlock = _lpPlainSystem(res.personaBlock);
     res.priorityDirective = null;
     state._local_prose_tx = { beats: prose.beats };
+    res.generationPlan = Object.assign({ single: prose.text }, prose.plan);
   } catch (e) {
     console.log('[LOCAL] localize failed, sending the normal block: ' + e);
   }
   return res;
+}
+
+
+// v7.24.0 — which planned changes a reply actually shows (keyword evidence per body axis). Used by the
+// extension's repair/beats modes. Returns { missing: [axis...], missingBeats: [index...], words }.
+var _LP_AXIS_RX = {
+  height: /shorter|shrink|inches|eye level|height|looking up|reach|taller|tower/i, weight: /lighter|slimmer|weigh|pounds|\blb|float|feather|heavier/i,
+  hips: /\bhips?\b/i, ass: /\bass\b|backside|butt|bottom|rear|seat/i, bust: /breast|bust|\bcups?\b|chest|tits/i, chest: /chest|pecs?|breast/i,
+  shoulders: /shoulder/i, waist: /waist|middle|tummy|belly|stomach/i, thighs: /thigh/i, legs: /\blegs?\b/i, arms: /\barms?\b/i,
+  hair: /\bhair\b/i, skin: /\bskin\b|pores/i, voice: /voice|throat/i, face: /\bface\b|jaw|cheek/i, lips: /\blips\b/i, eyes: /\beyes?\b/i,
+  muscular: /muscle|lifting|strength|strong/i, build: /balance|centre of gravity|center of gravity|frame|build|petite|delicate|stumble/i,
+  genitals: /cock|penis|pussy|\blips\b|clit|folds|between my legs|bulge|crotch|\bslit\b|\bmound\b|down there|labia|balls|shaft/i,
+  hrt: /hormone|estrogen|testosterone|years of|finally/i,
+};
+function checkReply(text, plan) {
+  text = String(text || '');
+  var out = { missing: [], missingBeats: [], words: (text.match(/\S+/g) || []).length };
+  if (!plan || !plan.beats) return out;
+  plan.beats.forEach(function (b, i) {
+    var miss = (b.axes || []).filter(function (ax) { var rx = _LP_AXIS_RX[ax]; return rx && !rx.test(text); });
+    if (miss.length) { out.missing = out.missing.concat(miss); out.missingBeats.push(i); }
+  });
+  return out;
 }
 
 function _buildInjectArray(header, state, rs) {
@@ -23276,4 +23319,5 @@ export default {
     getDebugInfo,
     updateHud,
     _scrubPillEffectText,
+    checkReply,
 };

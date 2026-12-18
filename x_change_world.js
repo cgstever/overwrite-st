@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.23.1",
+  "version": "7.23.2",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13527,7 +13527,10 @@ function stripSceneTracker(text, rs) {
   // mismatched field tags), so the block above never matched and the raw form reached the reader
   // (and the next prompt's history). Drop any line carrying a form field tag, and a bare label line.
   result = result.replace(/^.*<\/?(?:char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)\b[^>]*>.*$\n?/gim, '')
-                 .replace(/^\s*[*`#]*\s*scene[_ -]?state\s*:?[*`]*\s*$\n?/gim, '');
+                 .replace(/^\s*[*`#]*\s*scene[_ -]?state\s*:?[*`]*\s*$\n?/gim, '')
+                 // v7.23.2 — and lines that are nothing but markup ("</state>", "</scene_state>"): a local
+                 // model closes the engine's own blocks at the end of a reply.
+                 .replace(/^\s*(?:<\/?[a-zA-Z][\w-]*\b[^>]*>\s*)+$\n?/gm, '');
   // Strip properly closed legacy bracket block
   result = result.replace(
     new RegExp(reEscape(openTag) + '[\\s\\S]*?' + reEscape(closeTag), 'g'), ''

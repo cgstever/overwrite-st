@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.24.0",
+  "version": "7.24.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13505,6 +13505,11 @@ function parseSceneTracker(text, rs) {
     const v = _v731m[2].trim();
     if (v) _v731Fields[_v731m[1].toLowerCase()] = v;
   }
+  if (Object.keys(_v731Fields).length < 2) {   // v7.24.1 — plain "key: value" lines
+    const _plainRe = /^\s*[*_`]*(char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)[*_`]*\s*:\s*(.+?)\s*$/gim;
+    let _pm;
+    while ((_pm = _plainRe.exec(text)) !== null) { if (_pm[2].trim()) _v731Fields[_pm[1].toLowerCase()] = _pm[2].trim(); }
+  }
   if (Object.keys(_v731Fields).length >= 2) {
     console.log('[XCW] Recovered scene_state from bare field tags (' + Object.keys(_v731Fields).length + ' fields)');
     return _normalizeFieldKeys(_v731Fields);
@@ -13530,7 +13535,9 @@ function stripSceneTracker(text, rs) {
                  .replace(/^\s*[*`#]*\s*scene[_ -]?state\s*:?[*`]*\s*$\n?/gim, '')
                  // v7.23.2 — and lines that are nothing but markup ("</state>", "</scene_state>"): a local
                  // model closes the engine's own blocks at the end of a reply.
-                 .replace(/^\s*(?:<\/?[a-zA-Z][\w-]*\b[^>]*>\s*)+$\n?/gm, '');
+                 .replace(/^\s*(?:<\/?[a-zA-Z][\w-]*\b[^>]*>\s*)+$\n?/gm, '')
+                 // v7.24.1 — and the form written as plain "key: value" lines (small models): "*char_position*: …"
+                 .replace(/^\s*[*_`]*(?:char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)[*_`]*\s*:.*$\n?/gim, '');
   // Strip properly closed legacy bracket block
   result = result.replace(
     new RegExp(reEscape(openTag) + '[\\s\\S]*?' + reEscape(closeTag), 'g'), ''

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.24.2",
+  "version": "7.24.3",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -20027,7 +20027,12 @@ function _applyTxSummaries(messages, state) {
     if (i === longestIdx) {
       var copy = {};
       for (var k in messages[i]) { if (messages[i].hasOwnProperty(k)) copy[k] = messages[i][k]; }
-      copy.content = summary;
+      // v7.24.3 — local prose mode: the summary is plain narration, not a <tx-result> tag to copy
+      var _sumText = summary;
+      if (_LOCAL_PROSE_MODE && !(typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false)) {
+        _sumText = '*' + String(summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').trim() + ' The change is finished.*';
+      }
+      copy.content = _sumText;
       out.push(copy);
       console.log('[TX-COMPRESS] replaced TX response (' + longestLen + ' chars) with summary');
     } else {
@@ -20761,8 +20766,12 @@ function processTurn({systemText, messages, state, personaState, config, charNam
       var _rMsgs = _rScrub.didScrub ? _rScrub.messages : messages;
       var _rCovert = _scrubCovertIntake(_rMsgs);
       _rMsgs = _rCovert.didScrub ? _rCovert.messages : _rMsgs;
-      // v6.5.213: TX compression skipped on regen — only fires after user sends
-      // a new message (normal path). Prevents compressing wrong message during swipes.
+      // v6.5.213: TX compression skipped on regen — prevents compressing the wrong message.
+      // v7.24.3 — skipped only when the swipe IS the transformation turn. A swipe of any LATER
+      // turn compresses like a fresh send; without it the swipe re-sent the whole TX wall and a
+      // local model kept narrating the change (Cody 12/18, Anubis-Mini: "its continuing the tx on
+      // the next message").
+      if (!_regenIsTx) { var _rTx = _applyTxSummaries(_rMsgs, state); if (_rTx !== _rMsgs) _rMsgs = _rTx; }
       if (_rMsgs !== messages) _regenScrubbed = _rMsgs;
     }
 

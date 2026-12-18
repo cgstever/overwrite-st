@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.24.4",
+  "version": "7.25.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -22104,13 +22104,33 @@ function _localizeResult(res, state, rs) {
     // v7.24.4 — the turn right after a transformation (first send or a swipe of it): say plainly that the
     // change is over, so a small model neither restarts it nor keeps it going (Cody 12/18, Anubis-Mini).
     if (!state._tx_user_block) {
+      // v7.25.0 — a pill taken this turn that changes no sex (green/red, or refused for this body): say plainly
+      // what it does, from each effect's own rule, or that it does nothing. Small models otherwise wrote one
+      // thin line ("she swallows it") or invented a change (30-card ladder: 18/60 thin on Qwen3 4B).
+      var _pd = state._pill_descriptor_this_turn;
+      if (_pd && _pd.color) {
+        var _nm0 = res.name || 'She';
+        var _act = state.active_effects || [];
+        var _effs = (_pd.effects || []).filter(function (e) { return _act.indexOf(e) >= 0; });
+        var _em = (rs && rs.effect_mechanics) || {};
+        var _rules = _effs.map(function (e) {
+          var r = (_em[e] || {}).injection_rule;
+          return r ? String(r).replace(/^RULE:\s*/i, '').trim() : ('the ' + e + ' effect takes hold');
+        });
+        res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: _effs.length
+          ? 'Note: the ' + _pd.color + ' pill takes hold in this reply. No sex change happens. What it does: ' + _rules.join(' ')
+            + ' Write about 150 to 250 words as ' + _nm0 + ' feeling it take hold, then reacting to you. "I" is ' + _nm0 + ' and "you" is the user; never write the user\'s actions or thoughts.'
+          : 'Note: the ' + _pd.color + ' pill has no effect on ' + _nm0 + ': nothing about the body or mind changes. Write ' + _nm0
+            + '\'s reaction, without inventing any change. "I" is ' + _nm0 + ' and "you" is the user; never write the user\'s actions or thoughts.' }]);
+        return res;
+      }
       if (state._tx_summary && state._tx_finished_at_turn != null && state.turn === state._tx_finished_at_turn + 1) {
         var _done = String(state._tx_summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').trim();
         var _nm = res.name || 'She';
         res.inject = (res.inject || []).concat([{ position: 'after_last_user', text:
           'Note: the pill was already swallowed and ' + _nm + "'s transformation already finished in the last reply (" + _done + ') '
           + 'Do not describe taking the pill again and do not describe any more changes: the body is final. '
-          + 'Write ' + _nm + "'s answer to what you just said, as " + _nm + ' speaking and acting in first person ("I", never "she" or "he").' }]);
+          + 'Write ' + _nm + "'s answer to what you just said: \"I\" is " + _nm + ' (never "she" or "he") and "you" is the user; never write the user\'s actions or thoughts.' }]);
       }
       return res;
     }

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.24.3",
+  "version": "7.24.4",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -19524,6 +19524,7 @@ function handleResponse({assistantText, userText, state, events, config}) {
       delete state._tx_summary_new_sex;
       if (_txSummary) {
         state._tx_summary = _txSummary;
+        state._tx_finished_at_turn = state.turn;   // v7.24.4 — next turn tells a local model the change is done
         console.log('[TX-COMPRESS] stored TX summary: ' + _txSummary);
       }
     }
@@ -20030,7 +20031,7 @@ function _applyTxSummaries(messages, state) {
       // v7.24.3 — local prose mode: the summary is plain narration, not a <tx-result> tag to copy
       var _sumText = summary;
       if (_LOCAL_PROSE_MODE && !(typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false)) {
-        _sumText = '*' + String(summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').trim() + ' The change is finished.*';
+        _sumText = '*I swallowed the pill and the change ran its course: ' + String(summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').replace(/\s*Settled\.?\s*$/, '').trim() + '. It is finished; this is my body now.*';
       }
       copy.content = _sumText;
       out.push(copy);
@@ -22099,8 +22100,20 @@ function _lpIsMale(state, rs) {
 // Applied to both processTurn returns. TX turns only.
 function _localizeResult(res, state, rs) {
   try {
-    if (!_LOCAL_PROSE_MODE || (typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false)
-        || !res || !state || !state._tx_user_block) return res;   // XCW_LOCAL_PROSE=false: old tag block (tests, or a cloud model)
+    if (!_LOCAL_PROSE_MODE || (typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false) || !res || !state) return res;
+    // v7.24.4 — the turn right after a transformation (first send or a swipe of it): say plainly that the
+    // change is over, so a small model neither restarts it nor keeps it going (Cody 12/18, Anubis-Mini).
+    if (!state._tx_user_block) {
+      if (state._tx_summary && state._tx_finished_at_turn != null && state.turn === state._tx_finished_at_turn + 1) {
+        var _done = String(state._tx_summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').trim();
+        var _nm = res.name || 'She';
+        res.inject = (res.inject || []).concat([{ position: 'after_last_user', text:
+          'Note: the pill was already swallowed and ' + _nm + "'s transformation already finished in the last reply (" + _done + ') '
+          + 'Do not describe taking the pill again and do not describe any more changes: the body is final. '
+          + 'Write ' + _nm + "'s answer to what you just said, as " + _nm + ' speaking and acting in first person ("I", never "she" or "he").' }]);
+      }
+      return res;
+    }
     var name = res.name || 'She';
     var prose = _lpTxProse(state._tx_user_block, name, _lpIsMale(state, rs));
     res.inject = (res.inject || []).filter(function (x) {

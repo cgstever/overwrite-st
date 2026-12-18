@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.23.0",
+  "version": "7.23.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13497,6 +13497,19 @@ function parseSceneTracker(text, rs) {
     }
   }
 
+  // v7.23.1 — no wrapper at all (local model wrote "scene_state" bare): read the field tags directly.
+  const _v731Fields = {};
+  const _v731Re = /<(char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)>([^<]*?)<\/\1>/gi;
+  let _v731m;
+  while ((_v731m = _v731Re.exec(text)) !== null) {
+    const v = _v731m[2].trim();
+    if (v) _v731Fields[_v731m[1].toLowerCase()] = v;
+  }
+  if (Object.keys(_v731Fields).length >= 2) {
+    console.log('[XCW] Recovered scene_state from bare field tags (' + Object.keys(_v731Fields).length + ' fields)');
+    return _normalizeFieldKeys(_v731Fields);
+  }
+
   return null;
 }
 
@@ -13510,6 +13523,11 @@ function stripSceneTracker(text, rs) {
   // Strip unclosed XML scene_state at end of text (model wrote opening tag but no close)
   result = result.replace(/<scene[_-]?state[^>]*>[\s\S]*$/i, '');
 
+  // v7.23.1 — a local model sometimes mangles the wrapper ("scene_state" with no brackets, or
+  // mismatched field tags), so the block above never matched and the raw form reached the reader
+  // (and the next prompt's history). Drop any line carrying a form field tag, and a bare label line.
+  result = result.replace(/^.*<\/?(?:char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)\b[^>]*>.*$\n?/gim, '')
+                 .replace(/^\s*[*`#]*\s*scene[_ -]?state\s*:?[*`]*\s*$\n?/gim, '');
   // Strip properly closed legacy bracket block
   result = result.replace(
     new RegExp(reEscape(openTag) + '[\\s\\S]*?' + reEscape(closeTag), 'g'), ''

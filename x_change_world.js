@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.26.0",
+  "version": "7.26.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -22138,10 +22138,17 @@ function _localizeResult(res, state, rs) {
           : _ar < 70 ? 'aroused and noticing it'
           : _ar < 90 ? 'strongly aroused and finding it hard to hide' : 'at the edge';
         var _sp = String(res.systemPrompt || '');
-        var _idLab = (_sp.match(/<state\b[^>]*\bidentity="([^"]+)"/) || [])[1];
         var _react = (_sp.match(/^REACTION\s*[—-]\s*(.+)$/m) || [])[1];
         var _lv = 'Note on ' + _nmL + ' right now: arousal ' + _ar + '/100, ' + _arTxt + '.';
-        if (_idLab) _lv += ' Identity: ' + _idLab + (_react ? ', ' + _react.trim().replace(/\.$/, '') : '') + '.';
+        // v7.26.1 — masculinity on the absolute scale for every character, trans or not (Cody 12/19: "100 is full
+        // masculen and 0 full fem"); the origin-relative "identity" label is not a separate stat yet, so it is not sent.
+        var _mc = Number(state.masculinity);
+        if (isFinite(_mc)) {
+          _mc = Math.round(_mc);
+          var _mcTxt = _mc >= 80 ? 'fully masculine' : _mc >= 60 ? 'mostly masculine' : _mc > 40 ? 'in between' : _mc > 20 ? 'mostly feminine' : 'fully feminine';
+          _lv += ' Masculinity: ' + _mc + '/100 (100 = fully masculine, 0 = fully feminine), ' + _mcTxt + '.';
+        }
+        if (_react) _lv += ' ' + _react.trim().replace(/\.$/, '').replace(/^./, function (c) { return c.toUpperCase(); }) + '.';
         _lv += ' Write ' + _nmL + ' at exactly this level.';
         res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: _lv }]);
       } catch (_e) {}

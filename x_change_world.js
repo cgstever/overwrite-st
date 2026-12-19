@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.25.5",
+  "version": "7.26.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -22126,6 +22126,25 @@ function _localizeResult(res, state, rs) {
       // loose lines on most ordinary turns) gets no form: it writes prose only, the engine keeps the last scene values.
       if (_pf.no_form) res.inject = (res.inject || []).filter(function (x) { return !(x && /^## REQUIRED/.test(x.text || '') && /<scene_state>/.test(x.text || '')); });
       if (_pf.reply_hint) res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: String(_pf.reply_hint) }]);
+      // v7.26.0 — the levers in plain words on every ordinary turn. A small model skips the dense <state> block and
+      // writes generic lust and surrender: 30-card chat test, arousal never above 17/100 after the pill, yet lust
+      // talk in 31/120 (Euryale) to 61/120 (Mag Mell) replies (Cody 12/19: "I thought we were tracking arousal and
+      // masculinity"). Restate the engine's own arousal number and identity label/reaction line, nothing new.
+      try {
+        var _nmL = res.name || 'The character';
+        var _ar = Math.round(Number(state.arousal) || 0);
+        var _arTxt = _ar < 20 ? 'not turned on: no arousal, heat, wetness or wanting sex in this reply'
+          : _ar < 45 ? 'a faint stir at most, kept in the background'
+          : _ar < 70 ? 'aroused and noticing it'
+          : _ar < 90 ? 'strongly aroused and finding it hard to hide' : 'at the edge';
+        var _sp = String(res.systemPrompt || '');
+        var _idLab = (_sp.match(/<state\b[^>]*\bidentity="([^"]+)"/) || [])[1];
+        var _react = (_sp.match(/^REACTION\s*[—-]\s*(.+)$/m) || [])[1];
+        var _lv = 'Note on ' + _nmL + ' right now: arousal ' + _ar + '/100, ' + _arTxt + '.';
+        if (_idLab) _lv += ' Identity: ' + _idLab + (_react ? ', ' + _react.trim().replace(/\.$/, '') : '') + '.';
+        _lv += ' Write ' + _nmL + ' at exactly this level.';
+        res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: _lv }]);
+      } catch (_e) {}
       // v7.25.0 — a pill taken this turn that changes no sex (green/red, or refused for this body): say plainly
       // what it does, from each effect's own rule, or that it does nothing. Small models otherwise wrote one
       // thin line ("she swallows it") or invented a change (30-card ladder: 18/60 thin on Qwen3 4B).

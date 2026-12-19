@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.25.2",
+  "version": "7.25.3",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -22109,6 +22109,9 @@ function _localizeResult(res, state, rs) {
       // (finalist run: Qwen3 4B left 7/30 ordinary replies empty, several a lone stage direction).
       var _pf = (typeof globalThis !== 'undefined' && globalThis.XCW_PROFILE) || {};
       if (_pf.no_prefill) res.inject = (res.inject || []).filter(function (x) { return x.position !== 'prefill'; });
+      // v7.25.3 — a model that can't fill the scene form (Qwen3 4B copied its "…" placeholders into the reply as
+      // loose lines on most ordinary turns) gets no form: it writes prose only, the engine keeps the last scene values.
+      if (_pf.no_form) res.inject = (res.inject || []).filter(function (x) { return !(x && /^## REQUIRED/.test(x.text || '') && /<scene_state>/.test(x.text || '')); });
       if (_pf.reply_hint) res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: String(_pf.reply_hint) }]);
       // v7.25.0 — a pill taken this turn that changes no sex (green/red, or refused for this body): say plainly
       // what it does, from each effect's own rule, or that it does nothing. Small models otherwise wrote one

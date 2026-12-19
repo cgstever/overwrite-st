@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.25.0",
+  "version": "7.25.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -22104,6 +22104,12 @@ function _localizeResult(res, state, rs) {
     // v7.24.4 — the turn right after a transformation (first send or a swipe of it): say plainly that the
     // change is over, so a small model neither restarts it nor keeps it going (Cody 12/18, Anubis-Mini).
     if (!state._tx_user_block) {
+      // v7.25.1 — per-model knobs from the StatefulLore profile (globalThis.XCW_PROFILE): a small model that
+      // stops right after the '*' starter gets no starter; one that answers in a word gets a length hint
+      // (finalist run: Qwen3 4B left 7/30 ordinary replies empty, several a lone stage direction).
+      var _pf = (typeof globalThis !== 'undefined' && globalThis.XCW_PROFILE) || {};
+      if (_pf.no_prefill) res.inject = (res.inject || []).filter(function (x) { return x.position !== 'prefill'; });
+      if (_pf.reply_hint) res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: String(_pf.reply_hint) }]);
       // v7.25.0 — a pill taken this turn that changes no sex (green/red, or refused for this body): say plainly
       // what it does, from each effect's own rule, or that it does nothing. Small models otherwise wrote one
       // thin line ("she swallows it") or invented a change (30-card ladder: 18/60 thin on Qwen3 4B).
@@ -22121,7 +22127,7 @@ function _localizeResult(res, state, rs) {
           ? 'Note: the ' + _pd.color + ' pill takes hold in this reply. No sex change happens. What it does: ' + _rules.join(' ')
             + ' Write about 150 to 250 words as ' + _nm0 + ' feeling it take hold, then reacting to you. "I" is ' + _nm0 + ' and "you" is the user; never write the user\'s actions or thoughts.'
           : 'Note: the ' + _pd.color + ' pill has no effect on ' + _nm0 + ': nothing about the body or mind changes. Write ' + _nm0
-            + '\'s reaction, without inventing any change. "I" is ' + _nm0 + ' and "you" is the user; never write the user\'s actions or thoughts.' }]);
+            + '\'s reaction, without inventing any change. "I" is ' + _nm0 + ' and "you" is the user; never write the user\'s actions or thoughts. Answer in a few sentences.' }]);
         return res;
       }
       if (state._tx_summary && state._tx_finished_at_turn != null && state.turn === state._tx_finished_at_turn + 1) {
@@ -22130,7 +22136,7 @@ function _localizeResult(res, state, rs) {
         res.inject = (res.inject || []).concat([{ position: 'after_last_user', text:
           'Note: the pill was already swallowed and ' + _nm + "'s transformation already finished in the last reply (" + _done + ') '
           + 'Do not describe taking the pill again and do not describe any more changes: the body is final. '
-          + 'Write ' + _nm + "'s answer to what you just said: \"I\" is " + _nm + ' (never "she" or "he") and "you" is the user; never write the user\'s actions or thoughts.' }]);
+          + 'Write ' + _nm + "'s answer to what you just said: \"I\" is " + _nm + ' (never "she" or "he") and "you" is the user; never write the user\'s actions or thoughts. Answer in a few sentences.' }]);
       }
       return res;
     }

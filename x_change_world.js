@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.25.1",
+  "version": "7.25.2",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13506,7 +13506,7 @@ function parseSceneTracker(text, rs) {
     if (v) _v731Fields[_v731m[1].toLowerCase()] = v;
   }
   if (Object.keys(_v731Fields).length < 2) {   // v7.24.1 — plain "key: value" lines
-    const _plainRe = /^\s*[*_`]*(char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)[*_`]*\s*:\s*(.+?)\s*$/gim;
+    const _plainRe = /^[\s*_`…•·>.\-]*(char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)[*_`]*\s*:\s*(.+?)\s*$/gim;   // v7.25.2 — also after "…", "- ", "> "
     let _pm;
     while ((_pm = _plainRe.exec(text)) !== null) { if (_pm[2].trim()) _v731Fields[_pm[1].toLowerCase()] = _pm[2].trim(); }
   }
@@ -13537,10 +13537,10 @@ function stripSceneTracker(text, rs) {
                  // model closes the engine's own blocks at the end of a reply.
                  .replace(/^\s*(?:<\/?[a-zA-Z][\w-]*\b[^>]*>\s*)+$\n?/gm, '')
                  // v7.24.1 — and the form written as plain "key: value" lines (small models): "*char_position*: …"
-                 .replace(/^\s*[*_`]*(?:char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)[*_`]*\s*:.*$\n?/gim, '')
+                 .replace(/^[\s*_`…•·>.\-]*(?:char_position|user_position|char_user_relative|clothing_char|clothing_user|pill_taken)[*_`]*\s*:.*$\n?/gim, '')   // v7.25.2 — also "…char_position: …" (Qwen3 4B)
                  // v7.24.2 — broken fragments of it: "*scene_state>", "*position: …*"
                  .replace(/^\s*[*_`]*\s*<?\/?\s*scene[_ -]?state\s*>?\s*[*_`]*\s*$\n?/gim, '')
-                 .replace(/^\s*[*_`]*(?:position|location|clothing|outfit)[*_`]*\s*:[^\n]*$\n?/gim, '');
+                 .replace(/^[\s*_`…•·>.\-]*(?:position|location|clothing|outfit)[*_`]*\s*:[^\n]*$\n?/gim, '');
   // Strip properly closed legacy bracket block
   result = result.replace(
     new RegExp(reEscape(openTag) + '[\\s\\S]*?' + reEscape(closeTag), 'g'), ''

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.25.3",
+  "version": "7.25.4",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13553,6 +13553,15 @@ function stripSceneTracker(text, rs) {
   result = result.replace(/```[^\n]*\n\s*(?:Date|Time|Location|Positions?|Clothing|Last.?action)[\s\S]*?```/gi, '');
   // Strip bare Date/Time blocks at end
   result = result.replace(/(?:^|\n)\s*Date\s*:\s*.+?(?:\n|$)\s*Time\s*:\s*.+?(?:\n|$)(?:\s*\w[\w\s]*?\s*:\s*.+?(?:\n|$)){1,6}/gis, '');
+  // v7.25.4 — a local model echoes the engine's own prompt tags inline ("*<voice>Yes, you told me…</voice>",
+  // "<story-so-far>" — Euryale 8B chat test). Drop the tags (keep the words): any tag with '-' or '_' in its
+  // name, plus the engine's one-word names. Card HTML (div, span, b, i, font…) is left alone.
+  result = result.replace(/<\/?(?:[a-z][a-z0-9]*[-_][a-z0-9_-]*|voice|state|summary|character|target|tx|origin|scene|areas|sensation|field|details|contrast|transformation|resistance|outfit|rebirth|compulsion|beat|place|override|direction|delta|body|prior|verb)(?:\s[^>]*)?>/gi, '')
+                 .replace(/^\s*(?:User|Cody|\{\{user\}\})\s*:.*$\n?/gim, '')      // a transcript line of the user's part
+                 .replace(/^[ \t]*\*+[ \t]*$\n?/gm, '')                                  // a line of bare asterisks left behind
+                 .replace(/<(?=\s|$)/g, '');                                               // a stray '<'
+  if ((result.match(/\*/g) || []).length % 2 === 1) result = result.replace(/^(\s*)\*+(?=\S)/, '$1');   // unbalanced leading '*'
+  result = result.replace(/\n{3,}/g, '\n\n').replace(/^\s+/, '');
   return result.trimEnd();
 }
 

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.4",
+  "version": "7.27.5",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -7130,8 +7130,18 @@ function createRuleEngine(opts) {
   function getCurrentTurn() { return currentTurn; }
   function getEventLog() { return eventLog.slice(); }
 
-  function tick() {
-    currentTurn++;
+  function tick(chatTurn, changedChat) {
+    const previousTurn = currentTurn;
+    currentTurn = Number.isSafeInteger(chatTurn) ? chatTurn : previousTurn + 1;
+    if (changedChat) {
+      flags.clear();
+      eventLog.length = 0;
+    } else if (currentTurn <= previousTurn) {
+      // A rewind or regeneration starts a new evaluation of this chat's saved turn.
+      for (const [name, flag] of flags) {
+        if (flag.expiresAtTurn !== undefined) flags.delete(name);
+      }
+    }
     for (const [name, flag] of Array.from(flags.entries())) {
       if (flag.expiresAtTurn !== undefined && currentTurn >= flag.expiresAtTurn) {
         flags.delete(name);
@@ -8025,9 +8035,11 @@ function registerPregnancy(engine, opts) {
   engine.registerHandler('checkPregnancyEligibility', state => { if (isPregnancyEligible(state)) engine.setFlag('pregnancy_eligible_this_turn', { ttl:1 }); });
   engine.registerHandler('rollPregnancyConception', state => {
     if (Pregnancy.getState() !== 'none' && Pregnancy.getState() !== 'delivered') return;
-    const m = pregnancyMode(state); const t = PREGNANCY_ODDS[m];
+    const result = state._turnPregnancyRoll;
+    const m = result ? result.chanceKey : pregnancyMode(state);
     engine.setFlag('pregnancy_conception_attempted', { ttl:1 });
-    if (rollD100() <= t) {
+    // The normal chat path already resolved the roll, including persona and fertility modifiers.
+    if (result ? result.success : rollD100() <= PREGNANCY_ODDS[m]) {
       if (!state.pregnancy) state.pregnancy = {};
       state.pregnancy.confirmed = true; state.pregnancy.mode = m;
       if (!state.flags) state.flags = {};
@@ -8515,6 +8527,30 @@ registerPillIntake(engine);
 registerAntidote(engine);
 const climaxRefs = registerClimaxSession(engine);
 const pregRefs = registerPregnancy(engine);
+let loadedChatKey;
+let lastSnapshotId;
+let snapshotSerial = 0;
+const runtimeId = globalThis.crypto?.randomUUID?.() || String(Date.now());
+
+function resolveChatKey(state, chatId) {
+  const ctx = globalThis.SillyTavern?.getContext?.();
+  const id = chatId ?? ctx?.chatMetadata?.chat_id_hash ?? ctx?.chatId ?? ctx?.getCurrentChatId?.();
+  if (id != null && id !== '') {
+    // Chat filenames may repeat under different characters or groups.
+    const owner = ctx?.groupId != null ? ['group', ctx.groupId] : ['character', ctx?.characters?.[ctx.characterId]?.avatar ?? ctx?.characterId];
+    return JSON.stringify([...owner, id]);
+  }
+  // Standalone hosts without ST context round-trip a key in their own save.
+  if (!state._xr_chat_key) {
+    state._xr_chat_key = globalThis.crypto?.randomUUID?.() || ('chat-' + Date.now() + '-' + (++snapshotSerial));
+  }
+  return state._xr_chat_key;
+}
+
+function syncSavedFlag(name, active) {
+  if (active && !engine.isFlagActive(name)) engine.setFlag(name);
+  else if (!active && engine.isFlagActive(name)) engine.clearFlag(name);
+}
 registerBreederLoop(engine);
 registerSurrogate(engine);
 registerSideEffects(engine);
@@ -8634,7 +8670,7 @@ const REBUILD_OWNED_FLAGS = [
   'statgen_done',
 ];
 
-function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillInput) {
+function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillInput, pregnancyRoll, chatId) {
   // v7.7.0 — authoritative mode. If preSnapshot provided, evaluate from that
   // pre-legacy state so rebuild's outputs aren't compounded with legacy's.
   // After eval, copy rebuild-owned fields back to realState — rebuild wins.
@@ -8660,7 +8696,31 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillIn
     }
     return;
   }
-  engine.tick();
+  const inChat = preSnapshot && Number.isSafeInteger(shadow.turn);
+  const chatKey = inChat ? resolveChatKey(realState, chatId) : null;
+  const changedChat = inChat && loadedChatKey !== chatKey;
+  engine.tick(inChat ? shadow.turn : undefined, changedChat);
+  if (changedChat) console.log('[XR] Loaded saved chat context');
+  // Keep the running context on ordinary turns. A restored swipe in the same
+  // chat only reconciles its saved gameplay values; a chat switch starts fresh.
+  if (inChat && (changedChat || shadow._xr_snapshot_id !== lastSnapshotId)) {
+    const saved = shadow.flags || {};
+    const pregnant = !!saved.pregnancy_confirmed || shadow._conception_turn != null;
+    const stage = pregnant
+      ? (saved.pregnancy_stage_late ? 'late' : saved.pregnancy_stage_showing ? 'showing' : 'conceived')
+      : (shadow.pregnancies_completed > 0 ? 'delivered' : 'none');
+    pregRefs.Pregnancy.setState(stage);
+    engine.setFlag('pregnancy_state', { value: stage });
+    syncSavedFlag('pregnancy_active', pregnant);
+    syncSavedFlag('surrogate_motherhood_snapshot_taken', saved._preconception_breeder_resistance != null);
+    syncSavedFlag('surrogate_pending_revert', shadow._surrogate_post_birth_turns != null);
+    for (const key of ['bimbo_permanent', 'psyche_permanent']) {
+      syncSavedFlag(key, saved[key]);
+    }
+    const session = shadow._xr_session_state || (shadow._session_floor_active ? 'engaged' : 'idle');
+    climaxRefs.Session.setState(session);
+    engine.setFlag('session_state', { value: session });
+  }
   // v7.8.1 — rehydrate pending pill from durable state. The engine's pill_pending
   // flag lives in an in-memory Map (lost on process reload); shadow._xr_pending_pill
   // round-trips through chat state. If a pending was recorded but the flag isn't live
@@ -8703,9 +8763,11 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillIn
   // v7.9.0 — vague stage-text detection removed (it drove a meaningful state off
   // fuzzy prose). Stages now advance off the explicit time-skip marker + clock.
   detectTimeSkip(text, engine);
+  if (pregnancyRoll) shadow._turnPregnancyRoll = pregnancyRoll;
   // v7.10.0 — detectBirth unwired: birth fires only when the gestation clock reaches the
   // rolled due-week (auto-birth at term). detectBirth/BIRTH_PATTERNS retained but dead.
   engine.evaluate(shadow);
+  delete shadow._turnPregnancyRoll;
   // v7.7.0 — copy rebuild-owned fields from shadow back to realState. Rebuild
   // is now authoritative for these fields; legacy mutations are overwritten.
   if (realState && typeof realState === 'object') {
@@ -8728,6 +8790,12 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillIn
         delete realState.flags[k];
       }
     }
+    if (inChat) {
+      loadedChatKey = chatKey;
+      lastSnapshotId = runtimeId + '/' + (++snapshotSerial);
+      realState._xr_snapshot_id = lastSnapshotId;
+    }
+    realState._xr_session_state = climaxRefs.Session.getState();
     realState._xrebuild = shadow;
   }
   // v7.6.2 — mechanic-grouped logging. Each line shows what one mechanic did.
@@ -14135,7 +14203,8 @@ function _executeStateEvents(eventName, state, events, effects, notes, rs, perso
       if (cond2.effect_active && !effects.includes(cond2.effect_active)) {
         continue;
       }
-      _runRollSystem(act.roll_system, state, effects, notes, rs, personaEffects);
+      const result = _runRollSystem(act.roll_system, state, effects, notes, rs, personaEffects);
+      if (result) events._pregnancyRoll = result;
     }
 
     if (act.trigger_effect_birth) {
@@ -14161,8 +14230,10 @@ function _runRollSystem(name, state, effects, notes, rs, personaEffects) {
 
   const oddsSrc = sysDef.odds_source;
   let success = false;
+  let pregnancyRoll;
   if (oddsSrc === 'pregnancy_odds') {
     const pregResult = rollPregnancy(effects, rs, personaEffects, state);
+    pregnancyRoll = pregResult;
     success = pregResult.success;
     notes.push(name + ':' + (success ? 'CONCEIVE' : 'MISS') +
       '(d100=' + pregResult.roll + ' vs ' + pregResult.chance + '% mode=' + pregResult.chanceKey + ')');
@@ -14211,6 +14282,7 @@ function _runRollSystem(name, state, effects, notes, rs, personaEffects) {
   }
 
   if (result.log) notes.push(result.log);
+  return pregnancyRoll;
 }
 
 function _executeEffectBirth(state, effects, notes, rs) {
@@ -20688,7 +20760,7 @@ function _buildMessageReplacements(state, cardExtensions, cardExampleDialogue) {
   }
 }
 
-function processTurn({systemText, messages, state, personaState, config, charNameHint, personaName, personaDescription, cardPersonality, cardDescription, cardScenario, cardTags, cardExtensions, cardExampleDialogue, locationOverride, scenarioOverride}) {
+function processTurn({systemText, messages, state, personaState, config, chatId, charNameHint, personaName, personaDescription, cardPersonality, cardDescription, cardScenario, cardTags, cardExtensions, cardExampleDialogue, locationOverride, scenarioOverride}) {
   // THE MAIN FUNCTION — Port of Python lines 15499-15707 exactly
   personaState = personaState || {};  // guard against undefined
   // v7.7.6 — stamp engine version into state so off-device debug pulls can show it
@@ -21303,8 +21375,9 @@ function processTurn({systemText, messages, state, personaState, config, charNam
       _xrLastUser ? _xrLastUser.content : '',
       _xrLastAsst ? _xrLastAsst.content : '',
       _xrPreSnapshot,
-      privateIntake
+      privateIntake, events._pregnancyRoll, chatId
     );
+    delete events._pregnancyRoll;
     // v7.7.2 — antidote also clears legacy pending-pill markers (these aren't in
     // REBUILD_OWNED_FIELDS, so the copy-back doesn't propagate the clear).
     // v7.10.8 — extend with the BODY revert. These fields are legacy-owned (the rebuild

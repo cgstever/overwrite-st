@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.0",
+  "version": "7.27.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -22159,10 +22159,13 @@ function _localizeResult(res, state, rs) {
       try {
         var _nmL = res.name || 'The character';
         var _ar = Math.round(Number(state.arousal) || 0);
-        var _arTxt = _ar < 20 ? 'not turned on: no arousal, heat, wetness or wanting sex in this reply'
-          : _ar < 45 ? 'a faint stir at most, kept in the background'
-          : _ar < 70 ? 'aroused and noticing it'
-          : _ar < 90 ? 'strongly aroused and finding it hard to hide' : 'at the edge';
+        // v7.27.1 — the engine's own arousal scale (rs.arousal_system.thresholds: 30 pressure, 35 desperate, 45 peak…),
+        // not hand-made bands: the old bands called 36 "a faint stir" mid-scene (Cody's Cathy replay).
+        var _thr = (rs && rs.arousal_system && rs.arousal_system.thresholds) || {}, _tk = null;
+        Object.keys(_thr).sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10); }).forEach(function (k) { if (_ar >= parseInt(k, 10)) _tk = k; });
+        var _tn = _tk != null ? _thr[_tk] : null;
+        var _arTxt = _ar < 10 ? 'not turned on: no arousal, heat, wetness or wanting sex in this reply'
+          : (_tn ? String(_tn.label || '').replace(/_/g, ' ') + ': ' + String(_tn.note || '').replace(/\.\s*$/, '') : 'aroused');
         var _sp = String(res.systemPrompt || '');
         var _react = (_sp.match(/^REACTION\s*[—-]\s*(.+)$/m) || [])[1];
         var _lv = 'Note on ' + _nmL + ' right now: arousal ' + _ar + '/100, ' + _arTxt + '.';

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.26.1",
+  "version": "7.27.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -4143,8 +4143,8 @@ const LORE_DATA =
     "_ai_scan_note": "v7.12.2 — the character's prose nudges arousal (so a keyword-light suggestive scene doesn't sit at 0) but is hard-capped low: AI hits count at ai_scan_weight (0.5×) and add at most ai_scan_cap (3.0) per turn. {{user}}'s own messages drive the bulk at full weight (scan_cap 8.0). Raise ai_scan_cap for hotter, lower for gentler. [v7.13.0 — SUPERSEDED: scanArousal no longer keyword-sums; see act_phases below. scan_cap/ai_scan_cap/ai_scan_weight + user_action_weights are now unused by the scan but left for reference.]",
     "act_phases": {
       "_note": "v7.13.0 — ACT-PHASE arousal (replaces keyword-sum). Arousal is driven by the highest physical ACT {{user}} performs in their *action* text (not hot words). Each act has a soft resting TARGET arousal pulls toward (at pull_rate) + a slow CREEP that keeps it rising past the target — NO ceiling. Talk holds (creep 0), never crashes. Spoken \"quotes\" only color within-band (speech_color) and can't advance the act. Ladder: talk→kiss→grope→oral→penetration; penetration reaches the 80 orgasm-gate, which then takes over. Phase rises instantly on a higher act, recedes one step after recede_after talk-only turns (lowering creep, never crashing). All dials live; patterns are in code (_ACT_* near scanArousal). Tune targets to move where each act 'sits', creep for how fast a held act keeps building.",
-      "targets": { "talk": 8, "kiss": 18, "grope": 38, "oral": 58, "penetration": 82 },
-      "creep":   { "talk": 0, "kiss": 0.4, "grope": 0.8, "oral": 1.2, "penetration": 1.8 },
+      "targets": { "talk": 8, "kiss": 18, "grope": 38, "fingering": 48, "oral": 58, "penetration": 82 },
+      "creep":   { "talk": 0, "kiss": 0.4, "grope": 0.8, "fingering": 1, "oral": 1.2, "penetration": 1.8 },
       "pull_rate": 0.45,
       "recede_after": 2,
       "speech_color": 0.2
@@ -7394,6 +7394,20 @@ function detectPillDescriptor(text, engine) {
 }
 
 const ANTIDOTE_KEYWORDS = ['antidote','x-cure','xcure','neutralizer'];
+function _refusesAntidoteOffer(state, text) {
+  if (state._return_identity_version !== 1 || state.identity !== 0) return false;
+  // At zero a mention, invitation or refused offer cannot act like ingestion.
+  // Explicit administration and the user's own intake retain their normal routing.
+  const sentences = String(text || '').split(/[.!?\n]/);
+  return !sentences.some(line => {
+    if (!/\b(?:antidote|x-?cure|neutralizer)\b/i.test(line)) return false;
+    if (/\b(?:would|could|should|can|refus\w*|never|not|won't|don't|doesn't)\b/i.test(line)) return false;
+    return /\b(?:inject(?:s|ed)?|force[- ]?feed(?:s)?|forcibly administer(?:s|ed)?|forc(?:e|es|ed)\b.{0,40}\b(?:swallow|drink|take))\b[^.!?,;]{0,50}\b(?:antidote|x-?cure|neutralizer)\b/i.test(line) ||
+      /\b(?:swallows?|swallowed|drank|drinks|took)\s+(?:(?:the|an?|that|this|entire|dose|of)\s+)*(?:antidote|x-?cure|neutralizer)\b/i.test(line) ||
+      /\bI\s+(?:take|drink|use)\b/i.test(line) ||
+      /\btakes\s+(?:the |an? )?(?:antidote|x-?cure|neutralizer)\b/i.test(line);
+  });
+}
 function detectAntidote(text, engine) {
   if (!text || typeof text !== 'string') return false;
   if (!new RegExp('\\b(?:'+ANTIDOTE_KEYWORDS.join('|')+')\\b','i').test(text)) return false;
@@ -8444,7 +8458,6 @@ function registerMasculinity(engine) {
     const r = PILL_RULES[state.active_pill];
     if (!r || r.masculinity_sex === undefined || r.masculinity_sex === 0) return;
     state.masculinity = _clampMasc((state.masculinity != null ? state.masculinity : 10) + r.masculinity_sex);
-    _syncIdentity(state);
     engine.setFlag('masculinity_delta_applied_this_turn', { ttl:1 });
   });
   engine.registerHandler('applyMasculinityOrgasmDelta', state => {
@@ -8452,7 +8465,6 @@ function registerMasculinity(engine) {
     const r = PILL_RULES[state.active_pill];
     if (!r || r.masculinity_orgasm === undefined || r.masculinity_orgasm === 0) return;
     state.masculinity = _clampMasc((state.masculinity != null ? state.masculinity : 10) + r.masculinity_orgasm);
-    _syncIdentity(state);
     engine.setFlag('masculinity_delta_applied_this_turn', { ttl:1 });
   });
   engine.registerRule({ name:'masculinity_sex_delta', requires:['detected_creampie_vaginal'], actions:[{type:'call_handler', name:'applyMasculinitySexDelta'}] });
@@ -8642,7 +8654,7 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot) {
   detectPillCovertIntake(text, engine);
   detectPillIntakeForce(text, engine);
   detectPillDescriptor(text, engine);
-  detectAntidote(text, engine);
+  if (!_refusesAntidoteOffer(shadow, text)) detectAntidote(text, engine);
   detectCreampie(text, engine);
   detectMaleOrgasmExternal(text, engine);
   detectCumSwallowed(text, engine);
@@ -8818,6 +8830,7 @@ return {
   engine: engine,
   Session: climaxRefs.Session,
   Pregnancy: pregRefs.Pregnancy,
+  refusesAntidoteOffer: _refusesAntidoteOffer,
   runTurn: runTurn,
   PILL_RULES: PILL_RULES,
 };
@@ -9775,14 +9788,7 @@ function _masculinityBandLabel(mascValue) {
   return (_MASCULINITY_BAND_LABELS || {})[_masculinityBand(mascValue)] || 'Unknown';
 }
 
-// v7.18.0 — IDENTITY takes over for masculinity (Cody 2026-09-15: "identity takes over for
-// masculinity so the work is saved just scaling and such is redone"). identity = how much of
-// the ORIGIN self remains: 100 = original identity intact, 0 = fully flipped into the other
-// gender — the game's identity slider, origin-relative, so one glance says how far gone any
-// character is regardless of origin. The proven internals (d20 gate walk, pill deltas, band
-// tables, origin ladder, zone brackets) keep operating on the absolute masculine<->feminine
-// axis; state.masculinity stays as that internal working value, mirror-synced from/to
-// identity through origin polarity so no reader breaks and no authored table moves.
+// Gender-pole lookup for the authored pill reactions and legacy save conversion.
 function _originPolarity(state) {
   // +1 = origin self sits at the masculine pole (identity == masc);
   // -1 = origin self sits at the feminine pole (identity == 100 - masc).
@@ -9790,38 +9796,46 @@ function _originPolarity(state) {
   const o = (state && state._sex_origin) || 'male';
   return (o === 'female' || o === 'trans_female') ? -1 : 1;
 }
-function _identMascConvert(state, v) {
-  // identity->masc and masc->identity are the same involution per polarity.
-  const n = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
-  return _originPolarity(state) > 0 ? n : 100 - n;
-}
-function _identityWord(ident) {
-  const v = Math.max(0, Math.min(100, parseInt(ident, 10) || 0));
-  if (v >= 85) return 'intact';
-  if (v >= 65) return 'holding';
-  if (v >= 45) return 'slipping';
-  if (v >= 25) return 'fracturing';
-  if (v >= 5) return 'fallen';
-  return 'flipped';
-}
-function _syncIdentity(state, phase) {
-  // Keeps state.identity (canonical, origin-relative) and state.masculinity (internal
-  // absolute mirror) in agreement. phase 'load': an externally edited identity (manual
-  // state edit, import) wins and re-seats masculinity; otherwise masculinity (the value
-  // the machinery moves) is truth and identity is recomputed from it.
-  if (!state) return;
-  const m = state.masculinity, id = state.identity;
-  if (m == null && id == null) return;
-  if (m == null) {
-    state.masculinity = _identMascConvert(state, id);
-  } else if (phase === 'load' && id != null && id !== state._ident_last
-             && id !== _identMascConvert(state, m)) {
-    state.masculinity = _identMascConvert(state, id);
+// Identity measures the desire to return to the pre-pill form. Never infer it
+// from sex, masculinity or arousal. The version marker distinguishes legacy saves.
+function _initReturnIdentity(state, card, extensions, name) {
+  if (state._return_identity_version === 1) return;
+  if (state.masculinity == null && state.identity != null) {
+    state.masculinity = _originPolarity(state) > 0 ? state.identity : 100 - state.identity;
   }
-  state.identity = _identMascConvert(state, state.masculinity);
-  state._ident_last = state.identity;
+  const field = /^return identity:\s*(100|[1-9]?\d)\s*$/im.exec(card || '');
+  const override = extensions && extensions.return_identity;
+  // These two card motivations were confirmed by Cody. Unspecified cards
+  // start conflicted unless their author gives an explicit preference.
+  const known = { cathy: 20, knox: 95 };
+  let inferred = known[String(name).toLowerCase()] ?? 50;
+  if (/\b(?:wants?|hopes?|longs?) to (?:change back|return to (?:his|her|their|my) original (?:body|form))\b/i.test(card)) inferred = 95;
+  else if (/\b(?:wants?|hopes?|longs?) to (?:stay (?:transformed|in (?:this|the new) (?:body|form))|keep (?:this|the new) (?:body|form))\b/i.test(card)) inferred = 20;
+  const initial = override != null && /^(100|[1-9]?\d)$/.test(String(override))
+    ? Number(override) : field ? Number(field[1]) : inferred;
+  state.identity = initial;
+  state._return_identity_start = initial;
+  state._identity_fail_streak = 0;
+  state._return_identity_version = 1;
+  delete state._ident_last;
 }
-
+function _identityWord(v) {
+  if (v === 0) return 'this is who I am; I would refuse an offered antidote';
+  if (v >= 80) return 'would readily choose the original form';
+  if (v >= 60) return 'leans toward turning back';
+  if (v >= 40) return 'torn about turning back';
+  if (v >= 20) return 'leans toward keeping the changed form';
+  return 'strongly prefers the changed form';
+}
+function _identityPressure(state, points) {
+  if (!state.active_pill || !(state.identity > 0)) return;
+  if (['green', 'red'].includes(state.active_pill) && !(state.active_effects || []).length) return;
+  if (state._return_identity_start < 40 && !['covert', 'forced'].includes(state._intake_consent)) return;
+  const breeder = (state.active_effects || []).includes('breeder');
+  const resolve = Number((state.stats || {}).WIS ?? 10);
+  const delta = points * (breeder ? 2 : 1) * (resolve >= 15 ? 0.5 : 1);
+  state.identity = Math.max(0, state.identity - delta);
+}
 function _nextMascBoundary(current, delta) {
   if (delta === 0) return null;
   const target = Math.max(0, Math.min(100, current + delta));
@@ -9893,7 +9907,6 @@ function _applyMasculinityDelta(state, delta) {
 
   const actualDelta = pos - current;
   state.masculinity = pos;
-  _syncIdentity(state);
   state._masculinity_delta_this_session = (parseInt(state._masculinity_delta_this_session || 0, 10) + actualDelta);
 
   const oldBand = _masculinityBandName(current);
@@ -11892,6 +11905,7 @@ function growArousal(state, weight, rs) {
     };
 
     if (passed) {
+      state._identity_fail_streak = 0;
       state._arousal_gate_dc = dc + 1;
       const heldPos = nextBoundary - 0.01;
       pos = heldPos;
@@ -11917,6 +11931,10 @@ function growArousal(state, weight, rs) {
       (state.roll_log = state.roll_log || []).push(entry);
       break;
     } else {
+      if (state.active_pill) {
+        state._identity_fail_streak = (state._identity_fail_streak || 0) + 1;
+        state._identity_gate_loss = (state._identity_gate_loss || 0) + Math.min(3, state._identity_fail_streak);
+      }
       state._arousal_gate_dc = dc + 2;
       state._arousal_gate_fail_count = (state._arousal_gate_fail_count || 0) + 1;
       state.session_fail_count = (state.session_fail_count || 0) + 1;
@@ -12261,7 +12279,7 @@ const _ACT_GROPE = [
   /\b(?:ass|tits|breast\w*)\b[\s\S]{0,15}\b(?:slap|smack|spank|squeeze|grab)\w*/i,
 ];
 const _ACT_KISS = [
-  /\b(?:kiss\w*|caress\w*|hold\w*|cuddl\w*|nuzzl\w*|embrac\w*|makeout|make\s+out)\b/i,
+  /\b(?:kiss\w*|caress\w*|(?:hold(?:ing|s)?|held)\s+(?:hands\b|(?:her|him|you|them)\s+(?:close|tight\w*|in\s+(?:my|his|her|their)\s+arms)|(?:her|his|your|their)\s+hand\b)|cuddl\w*|nuzzl\w*|embrac\w*|makeout|make\s+out)\b/i,
   /\b(?:touch\w*|grab\w*|slap\w*|squeeze\w*)\b[\s\S]{0,20}\b(?:ass|tits|breast\w*|thigh\w*|hip\w*|body|her|him)\b/i,
 ];
 const _ACT_PHASE_NAMES = ['talk', 'kiss', 'grope', 'oral', 'penetration'];
@@ -12281,8 +12299,13 @@ function _splitActionSpeech(raw) {
 // Highest act present in a chunk of action text → phase index 0..4.
 function _detectActTier(action) {
   if (!action || !action.trim()) return 0;
-  for (const re of _ACT_PENETRATION) if (re.test(action)) return 4;
-  for (const re of _ACT_ORAL)        if (re.test(action)) return 3;
+  // Remove only the digital action before checking for an independent higher-tier act.
+  // 2.5 fits between the existing saved phase IDs without reinterpreting old chats.
+  const digital = /\b(?:finger(?:ing|ed|s)?\s+(?:her|him|you|them)\b(?!\s+(?:hand|arm|face|hair)\b)|fingers?\s+(?:(?:push|slide|slip|press|go|sink)\w*\s+)?(?:inside|into)\s+(?:her|him|you|them)\b|(?:push|slide|slip|insert|sink)\w*\s+(?:(?:my|his|her|one|two|a)\s+){1,3}fingers?\s+(?:inside|into|in)\b)/gi;
+  const otherActions = action.replace(digital, ' ');
+  for (const re of _ACT_PENETRATION) if (re.test(otherActions)) return 4;
+  for (const re of _ACT_ORAL)        if (re.test(otherActions)) return 3;
+  if (otherActions !== action) return 2.5;
   for (const re of _ACT_GROPE)       if (re.test(action)) return 2;
   for (const re of _ACT_KISS)        if (re.test(action)) return 1;
   return 0;
@@ -12360,8 +12383,8 @@ function _detectRename(text) {
 function scanArousal(messagesRecent, state, rs, debug) {
   const as = rs.arousal_system || {};
   const ap = as.act_phases || {};
-  const TGT = ap.targets || { talk: 8, kiss: 18, grope: 38, oral: 58, penetration: 82 };
-  const CRP = ap.creep   || { talk: 0, kiss: 0.4, grope: 0.8, oral: 1.2, penetration: 1.8 };
+  const TGT = ap.targets || { talk: 8, kiss: 18, grope: 38, fingering: 48, oral: 58, penetration: 82 };
+  const CRP = ap.creep   || { talk: 0, kiss: 0.4, grope: 0.8, fingering: 1, oral: 1.2, penetration: 1.8 };
   const pull = parseFloat(ap.pull_rate != null ? ap.pull_rate : 0.45);
   const recedeAfter = parseInt(ap.recede_after != null ? ap.recede_after : 2, 10);
   const speechColor = parseFloat(ap.speech_color != null ? ap.speech_color : 0.2);
@@ -12388,13 +12411,15 @@ function scanArousal(messagesRecent, state, rs, debug) {
 
   // Phase FSM: rise immediately to a higher act; recede ONE step after recedeAfter
   // talk-only turns. Receding only lowers the creep rate — it never crashes arousal.
-  let phase = (state._act_phase != null) ? parseInt(state._act_phase, 10) : 0;
+  let phase = (state._act_phase != null) ? Number(state._act_phase) : 0;
   let pdry = state._act_phase_dry || 0;
   if (tier >= phase) { phase = tier; pdry = 0; }
-  else { pdry++; if (pdry >= recedeAfter) { phase = Math.max(tier, phase - 1); pdry = 0; } }
+  else { pdry++; if (pdry >= recedeAfter) { phase = Math.max(tier, Math.ceil(phase) - 1); pdry = 0; } }
   state._act_phase = phase;
   state._act_phase_dry = pdry;
-  const phaseName = _ACT_PHASE_NAMES[phase] || 'talk';
+  // A quieter spoken turn holds; digital contact uses its own target even after a higher act.
+  const gainTier = tier === 0 || tier === 2.5 ? tier : phase;
+  const phaseName = gainTier === 2.5 ? 'fingering' : _ACT_PHASE_NAMES[gainTier] || 'talk';
 
   // Spoken heat colors WITHIN the band only — it can never advance the phase.
   const speechHeat = /\b(cock|inside|fuck|cum|pussy|suck|breed|deep|hard)\b/i.test(split.speech);
@@ -12408,7 +12433,7 @@ function scanArousal(messagesRecent, state, rs, debug) {
   const cur = getArousal(state);
   const scale = _arousalScale(rs);
   const rawDelta = (cur < target) ? (target - cur) * pull + creep : creep;   // ≥0 → never crashes (talk holds)
-  if (rawDelta > 0.0001) {
+  if (tier > 0 && rawDelta > 0.0001) {
     const weight = rawDelta / (1.0 + cur / scale);
     growArousal(state, weight, rs);
   }
@@ -12419,7 +12444,7 @@ function scanArousal(messagesRecent, state, rs, debug) {
   else state._arousal_dry_turns = (state._arousal_dry_turns || 0) + 1;
 
   if (debug) {
-    console.log('[AROUSAL] act=' + _ACT_PHASE_NAMES[tier] + ' phase=' + phaseName + ' ' +
+    console.log('[AROUSAL] act=' + (tier === 2.5 ? 'fingering' : _ACT_PHASE_NAMES[tier]) + ' phase=' + phaseName + ' ' +
       cur.toFixed(1) + '→' + getArousal(state).toFixed(1) +
       (speechBonus ? ' (+talk' + speechBonus + ')' : '') + ' dry=' + state._arousal_dry_turns);
   }
@@ -14416,6 +14441,7 @@ function detectEvents(messagesRecent, state, cardSex, rs, debug, personaState) {
 
     // Antidote routing to persona if first-person
     if (eventName === 'antidote_taken') {
+      if (_xRebuildSystem.refusesAntidoteOffer(state, lastUserText)) continue;
       const antidoteFp = /\bI\s+(?:also\s+|quickly\s+|finally\s+)?(?:take|swallow|pop|drink|down|use)\s+.*\bantidote\b/i;
       if (antidoteFp.test(lastUserText)) {
         events.persona_antidote_taken = true;
@@ -14470,6 +14496,7 @@ function processEvents(state, events, cardSex, notes, rs, personaEffects, person
   if (events.pill_taken) {
     const color = events.pill_taken;
     const rule = (rs.pill_rules || {})[color] || {};
+    if (state.active_pill !== color) state._identity_fail_streak = 0;
     state.active_pill = color;
     // Clear pending pill — it's now active
     delete state._pending_pill;
@@ -14656,6 +14683,7 @@ function processEvents(state, events, cardSex, notes, rs, personaEffects, person
   const ctx = buildContext(state, events, cardSex, rs);
   const orgResult = _checkOrgasmTrigger(state, ctx, events, rs);
   state._org_trigger_result = orgResult;
+
 
   const orgasmThisTurn = orgResult.orgasm || false;
   const deniedThisTurn = orgResult.suppressed === 'breeder_denied' || orgResult.suppressed === 'denial';
@@ -18594,10 +18622,8 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
   var _resistBeats = _buildResistanceBeats(state);
 
   var _stateAttrs = ['turn="' + (state.turn || 1) + '"'];
-  // v7.18.2 — identity ONLY (Cody: "i said to get rid of masculinity and replace it with
-  // idenity"). The old masculinity="soft|firm" attr is gone from every visible surface;
-  // identity (origin-relative: intact -> flipped) is the one word the model sees.
   if (state.identity != null) {
+    _stateAttrs.push('masculinity="' + state.masculinity + '"');
     _stateAttrs.push('identity="' + _identityWord(state.identity) + '"');
   }
   // v7.7.32 — hide pill="<color>" from the model when intake was covert and the
@@ -20661,10 +20687,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
     }
   }
 
-  // v7.18.0 — identity is the canonical stat; seed/migrate it from masculinity (or adopt an
-  // externally edited identity). OUTSIDE the statgen gate on purpose — old saves carry only
-  // masculinity and never re-enter statgen (see 7.13.45 note below for the same trap).
-  _syncIdentity(state, 'load');
+  _initReturnIdentity(state, cardDescription || _cardSection(systemText), cardExtensions, name);
 
   // v7.13.45 — seeding moved OUT of the first-turn statgen gate, same reason the override
   // block was in 7.13.34. It only ran on turn 1, so a chat whose _scene_tracker was ever
@@ -20823,6 +20846,10 @@ function processTurn({systemText, messages, state, personaState, config, charNam
   }
 
   // Phase 1: Snapshot state before processing for beat extraction
+  state._identity_gate_loss = 0;
+  const previousPill = state.active_pill;
+  const previouslyChanged = !!(state._tx_summary || state._card_anatomy_override || state.resolved_body && !state.resolved_body.native);
+  const alreadyPregnant = state._conception_turn != null || !!flags.pregnancy_confirmed || !!state.pregnancy?.confirmed;
   var _beatPrevState = _beatSnapshotState(state);
 
   // Clear per-turn state (must happen before event detection)
@@ -21006,57 +21033,42 @@ function processTurn({systemText, messages, state, personaState, config, charNam
     // antidote shouldn't undo. The pregnancy-or-ever-pregnant lock has already blocked
     // the antidote upstream if active (handler returns early before setting the flag).
     if (_xRebuildSystem.engine.isFlagActive('antidote_applied_this_turn')) {
-      delete state._pending_pill;
-      delete state._pending_pill_desc;
-      delete state._pending_pill_text;
-      delete state._pill_descriptor_this_turn;
-      // Body revert — drops the post-TX overlays so the model sees the original card body
-      delete state._card_anatomy_override;
-      state._card_strip_words = null;
-      delete state._tx_summary;
-      delete state._tx_register;
-      delete state._tx_intake_register;
-      delete state._tx_heal;
-      delete state._tx_had_cage;
-      delete state._rebirth_healed_done;
-      delete state.resolved_body;        // forces re-resolve from card_body on next read
-      // v7.10.10 — actively RE-PARSE card_body from _card_raw_text instead of just deleting
-      // it. v7.10.8 deleted card_body assuming the next read would re-parse, but the header
-      // builder doesn't re-parse on demand — it just emits "" for missing fields. So Paul
-      // post-antidote showed `<character name="Paul" sex="male">` with NO height/build/bust
-      // instead of the male baseline (6'1"/180lbs/athletic). Call scanCardBody directly to
-      // rebuild card_body with the original card's baseline values. _pre_tx_card_body is
-      // also no longer needed since we re-derive from the source-of-truth raw card text.
-      state.card_body = scanCardBody(state._card_raw_text || '', rs);
-      delete state._pre_tx_card_body;
-      // v7.10.11 — also stamp the revert-TX directive trigger on realState (rebuild
-      // owns the field but defensive stamp here covers the legacy-only path too).
-      state._antidote_revert_this_turn = true;
-      if (_xRebuildSystem.engine.isFlagActive('antidote_persona_target_this_turn') && state.persona) {
-        delete state.persona._pending_pill;
-        delete state.persona._pending_pill_desc;
-        delete state.persona._pending_pill_text;
-        delete state.persona._pill_descriptor_this_turn;
-        delete state.persona._card_anatomy_override;
-        state.persona._card_strip_words = null;
-        delete state.persona._tx_summary;
-        delete state.persona._tx_register;
-        delete state.persona._tx_intake_register;
-        delete state.persona._tx_heal;
-        delete state.persona._tx_had_cage;
-        delete state.persona._rebirth_healed_done;
-        delete state.persona.resolved_body;
-        // v7.10.10 — same re-parse for the persona path
-        state.persona.card_body = scanCardBody(state.persona._card_raw_text || '', rs);
-        delete state.persona._pre_tx_card_body;
+      const target = _xRebuildSystem.engine.isFlagActive('antidote_persona_target_this_turn') ? state.persona : state;
+      if (target) {
+        delete target._pending_pill;
+        delete target._pending_pill_desc;
+        delete target._pending_pill_text;
+        delete target._pill_descriptor_this_turn;
+        // Body revert — drops the post-TX overlays so the model sees the original card body
+        delete target._card_anatomy_override;
+        target._card_strip_words = null;
+        delete target._tx_summary;
+        delete target._tx_register;
+        delete target._tx_intake_register;
+        delete target._tx_heal;
+        delete target._tx_had_cage;
+        delete target._rebirth_healed_done;
+        delete target.resolved_body;        // forces re-resolve from card_body on next read
+        // v7.10.10 — actively RE-PARSE card_body from _card_raw_text instead of just deleting
+        // it. v7.10.8 deleted card_body assuming the next read would re-parse, but the header
+        // builder doesn't re-parse on demand — it just emits "" for missing fields. So Paul
+        // post-antidote showed `<character name="Paul" sex="male">` with NO height/build/bust
+        // instead of the male baseline (6'1"/180lbs/athletic). Call scanCardBody directly to
+        // rebuild card_body with the original card's baseline values. _pre_tx_card_body is
+        // also no longer needed since we re-derive from the source-of-truth raw card text.
+        target.card_body = scanCardBody(target._card_raw_text || '', rs);
+        delete target._pre_tx_card_body;
+        // v7.10.11 — also stamp the revert-TX directive trigger on realState (rebuild
+        // owns the field but defensive stamp here covers the legacy-only path too).
+        target._antidote_revert_this_turn = true;
+        // v7.11.0 — antidote also re-picks outfit from the male/female pool now that
+        // sex has flipped. (Body just reverted to baseline; the female outfit on a
+        // male body would trip the reluctance gate anyway, so cleaner to swap.)
+        try {
+          var _ar_pick = _pickAutoOutfit(target, rs);
+          if (_ar_pick) _applyOutfitToState(target, _ar_pick, 'auto');
+        } catch (_aoe) { console.log('[OUTFIT] antidote pick failed: ' + _aoe.message); }
       }
-      // v7.11.0 — antidote also re-picks outfit from the male/female pool now that
-      // sex has flipped. (Body just reverted to baseline; the female outfit on a
-      // male body would trip the reluctance gate anyway, so cleaner to swap.)
-      try {
-        var _ar_pick = _pickAutoOutfit(state, rs);
-        if (_ar_pick) _applyOutfitToState(state, _ar_pick, 'auto');
-      } catch (_aoe) { console.log('[OUTFIT] antidote pick failed: ' + _aoe.message); }
     }
 
     // v7.11.0 — handle outfit re-pick flagged by applyTimeSkip / term-birth handler
@@ -21207,6 +21219,20 @@ function processTurn({systemText, messages, state, personaState, config, charNam
     }
   } catch (_pgErr) { console.log('[PROSE-GUARD] skipped: ' + _pgErr); }
 
+  // Both mechanics paths may report the same climax or conception. Read the
+  // resolved turn once, after copy-back; swipes returned before this point.
+  const hadOrgasm = events.orgasm_this_turn || _xRebuildSystem.engine.isFlagActive('character_orgasm_this_turn');
+  const conceived = !alreadyPregnant && state._conception_turn != null;
+  const eventLoss = state._identity_gate_loss + (hadOrgasm ? 2 : 0) + (conceived ? 4 : 0);
+  delete state._identity_gate_loss;
+  _identityPressure(state, 0.5 + eventLoss);
+  if (!state.active_pill) state._identity_fail_streak = 0;
+  const revertedBody = state._antidote_revert_this_turn ||
+    (!state._tx_summary && !state._card_anatomy_override && !state.resolved_body);
+  if (previousPill && previouslyChanged && !state.active_pill && revertedBody &&
+      state.identity > 0 && !events.persona_antidote_taken) {
+    state.identity = Math.min(100, state.identity + 5);
+  }
   updatePersonaRelationship(personaState, name, events, state, rs);
 
   // Build output
@@ -22141,12 +22167,15 @@ function _localizeResult(res, state, rs) {
         var _react = (_sp.match(/^REACTION\s*[—-]\s*(.+)$/m) || [])[1];
         var _lv = 'Note on ' + _nmL + ' right now: arousal ' + _ar + '/100, ' + _arTxt + '.';
         // v7.26.1 — masculinity on the absolute scale for every character, trans or not (Cody 12/19: "100 is full
-        // masculen and 0 full fem"); the origin-relative "identity" label is not a separate stat yet, so it is not sent.
+        // masculen and 0 full fem").
         var _mc = Number(state.masculinity);
         if (isFinite(_mc)) {
           _mc = Math.round(_mc);
           var _mcTxt = _mc >= 80 ? 'fully masculine' : _mc >= 60 ? 'mostly masculine' : _mc > 40 ? 'in between' : _mc > 20 ? 'mostly feminine' : 'fully feminine';
           _lv += ' Masculinity: ' + _mc + '/100 (100 = fully masculine, 0 = fully feminine), ' + _mcTxt + '.';
+        }
+        if (state.active_pill || state._pill_count || state.identity === 0) {
+          _lv += ' About returning to the pre-pill body: ' + _identityWord(state.identity) + '.';
         }
         if (_react) _lv += ' ' + _react.trim().replace(/\.$/, '').replace(/^./, function (c) { return c.toUpperCase(); }) + '.';
         _lv += ' Write ' + _nmL + ' at exactly this level.';
@@ -22184,6 +22213,10 @@ function _localizeResult(res, state, rs) {
     }
     var name = res.name || 'She';
     var prose = _lpTxProse(state._tx_user_block, name, _lpIsMale(state, rs));
+    var returnPreference = ' Attitude toward returning to the pre-pill form: ' + _identityWord(state.identity) + '.';
+    prose.text += returnPreference;
+    prose.plan.closingNote += returnPreference;
+    prose.plan.beatNotes = prose.plan.beatNotes.map(note => note + returnPreference);
     res.inject = (res.inject || []).filter(function (x) {
       return x && x.position !== 'prefill' && !/^## REQUIRED/.test(x.text || '') && !/<tx-|<transformation|<tx-direction/.test(x.text || '');
     });
@@ -22420,10 +22453,9 @@ function buildXcwHudHtml(state, rs) {
   var arLabel = typeof arousalLabel === 'function' ? arousalLabel(ar, rs) : '';
   var arFloor = typeof getArousalFloor === 'function' ? getArousalFloor(s, rs) : 0;
   var masc = parseInt(s.masculinity != null ? s.masculinity : 50, 10);
-  // v7.18.0 — identity (origin-relative, 100 = origin self intact) drives the HUD bar.
-  var ident = parseInt(s.identity != null ? s.identity : masc, 10);
+  var ident = Number(s._return_identity_version === 1 ? s.identity : 50);
   var identWord = typeof _identityWord === 'function' ? _identityWord(ident) : '';
-  var mascPct = ident;
+  var mascPct = masc;
   var mascBand = typeof _masculinityBandName === 'function' ? _masculinityBandName(masc) : '';
   var mascLabel = typeof _masculinityBandLabel === 'function' ? _masculinityBandLabel(masc) : '';
   var mascColor = _xcwMascColor(masc);
@@ -22680,10 +22712,12 @@ function buildXcwHudHtml(state, rs) {
     '<div style="font-size:12px;margin-bottom:6px;">' + ar + '/' + arMax + ' · ' + arLabel + ' · Floor ' + arFloor + '</div>' +
 
     // Masculinity bar
-    '<div style="margin-bottom:4px;font-size:11px;color:#888;">Identity</div>' +
+    '<div style="margin-bottom:4px;font-size:11px;color:#888;">Masculinity · ' + masc + '/100</div>' +
     '<div style="background:#111;border-radius:4px;overflow:hidden;height:10px;margin-bottom:2px;">' +
       '<div style="width:' + mascPct + '%;background:' + mascColor + ';height:100%;transition:width .3s;"></div>' +
     '</div>' +
+    '<div style="background:#111;border-radius:4px;overflow:hidden;height:10px;margin:4px 0;">' +
+      '<div style="width:' + ident + '%;background:#aa82cd;height:100%;"></div></div>' +
     '<div style="font-size:11px;margin-bottom:8px;">Identity ' + ident + ' · ' + identWord + '</div>' +
 
     // Stats
@@ -23027,7 +23061,7 @@ function getDebugInfo(state, events, config, personaState) {
     const resist = s._masc_resist_mod || 0;
     _section('IDENTITY');
     _ln('identity', (s.identity != null ? s.identity : '?') + '/100 '
-      + (s.identity != null ? _identityWord(s.identity) : '') + '  (100=origin self intact, 0=flipped)');
+      + (s.identity != null ? _identityWord(s.identity) : '') + '  (100=wants to turn back, 0=permanently wants to stay)');
     _ln('', 'masc=' + masc + '  fem=' + fem + '  band=' + band + '/' + bandName + ' (' + bandLabel + ')');
     _ln('', 'DC=' + gateDc + '  resist=' + resist + '  session_delta=' + (s._masculinity_delta_this_session || 0));
   }

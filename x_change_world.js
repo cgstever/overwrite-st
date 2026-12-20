@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.3",
+  "version": "7.27.4",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -7408,9 +7408,21 @@ function _refusesAntidoteOffer(state, text) {
       /\btakes\s+(?:the |an? )?(?:antidote|x-?cure|neutralizer)\b/i.test(line);
   });
 }
+// v7.27.4 — an antidote is TAKEN only when one sentence pairs it with an intake verb and does not
+// refuse, negate or hedge it. Any mention used to count: "I put the antidote back in my bag" and
+// "Sam refuses the antidote" both cleared the pill. Shared by the rebuild and the legacy event path.
+function _antidoteIntakeText(text) {
+  return String(text || '').split(/[.!?\n]/).some(function (line) {
+    if (!/\b(?:antidote|x-?cure|xcure|neutralizer)\b/i.test(line)) return false;
+    if (/\b(?:refus\w*|declin\w*|reject\w*|never|not|won['’]?t|don['’]?t|doesn['’]?t|didn['’]?t|can['’]?t|would|could|should|might|maybe|if|unless|instead)\b/i.test(line)) return false;
+    if (/\btak(?:e|es|ing|en)?\b[^.!?\n]{0,30}\b(?:antidote|x-?cure|xcure|neutralizer)\b\s+(?:out|from|back|away|off)\b/i.test(line)) return false;
+    return /\b(?:take|takes|took|taking|taken|swallow\w*|drink\w*|drank|down(?:s|ed)?|gulp\w*|consum\w*|inject\w*|administer\w*|force[- ]?fe(?:e)?d\w*|pop(?:s|ped)?|chug\w*)\b/i.test(line);
+  });
+}
 function detectAntidote(text, engine) {
   if (!text || typeof text !== 'string') return false;
   if (!new RegExp('\\b(?:'+ANTIDOTE_KEYWORDS.join('|')+')\\b','i').test(text)) return false;
+  if (!_antidoteIntakeText(text)) return false;
   engine.setFlag('detected_antidote_taken', { ttl: 1 });
   const verbs = ['take','takes','took','swallow','swallows','swallowed','drink','drinks','drank','consume','consumes','consumed'];
   const fp = new RegExp("\\bI(?:'ll|'m|'ve| will| am| just| ?gonna)?\\s+(?:[a-z]+\\s+)?(?:"+verbs.join('|')+")\\b[\\s\\S]{0,40}\\b(?:"+ANTIDOTE_KEYWORDS.join('|')+")\\b|\\b(?:"+ANTIDOTE_KEYWORDS.join('|')+")\\b[\\s\\S]{0,40}\\bI(?:'ll|'m|'ve| will| am| just| ?gonna)?\\s+(?:[a-z]+\\s+)?(?:"+verbs.join('|')+")\\b",'i');
@@ -7460,12 +7472,15 @@ const CUM_SWALLOWED_PATTERNS = [
 // pull back, withdraw, buck) that previously failed to fire detected_sex_engagement
 // for many turns of active penetration.
 const SEX_ENGAGEMENT_PATTERNS = [
-  /\b(?:thrust|push|slide|sink|drive|enter|penetrat|plunge|bury|pump|stroke|pound|hammer|piston|buck)\w*[\s\S]{0,30}\b(?:into|inside|in\b|deep|deeper|her|me|you)/i,
+  // A motion verb plus a preposition also describes moving ordinary objects.
+  // Require intimate anatomy or a directly expressed movement into a person.
+  /\b(?:thrust|push|slid|sink|driv|enter|penetrat|plung|bur[yi]|pump|strok|pound|hammer|piston|buck)\w*\b[^.!?;*\n]{0,32}\b(?:cock|dick|penis|vagina|pussy|cervix|anus)\b/i,
+  /\b(?:thrust|push|slid|sink|driv|plung|pump|buck)\w*\s+(?:(?:myself|himself|herself|it|deep|deeper|slowly|hard)\s+)*(?:into|inside)\s+(?:him|me|you|them|her)(?=$|[^\w\s]|\s+(?:and|as|until|while|again|slowly|deep|hard)\b)/i,
   /\b(?:fuck|fucking|fucked|fucks)\b/i,
-  /\b(?:ride|riding|rode|rides)\b[\s\S]{0,20}\b(?:cock|dick|him|his)\b/i,
-  /\b(?:grind|grinding|grinds|grinded)\b[\s\S]{0,20}\b(?:against|on|onto|hips)\b/i,
+  /\b(?:ride|riding|rode|rides)\s+(?:(?:his|her|their|your|my|the)\s+(?:cock|dick)|(?:him|me|you|them))\b/i,
+  /\b(?:grind|grinding|grinds|ground)\s+(?:(?:my|his|her|your|their)\s+hips\b|(?:against|on|onto)\s+(?:(?:him|you|me|them)\b|(?:his|her|your|their|my)\s+hips\b|her(?=$|[^\w\s]|\s+(?:and|as|while|again)\b)))/i,
   /\b(?:cock|dick|shaft|girth|length)\b[\s\S]{0,30}\b(?:inside|filling|stretching|spreading|impal|buried|deep)/i,
-  /\b(?:hold|holding|held|pull|pulls|pulling|pulled|withdraw|withdraws|withdrew|rock|rocks|rocking)\b[\s\S]{0,30}\b(?:inside|deep|cervix|pussy|her\s+entrance|tip)/i,
+  /\b(?:hold|holding|held|pull|pulls|pulling|pulled|withdraw|withdraws|withdrew|rock|rocks|rocking)\b[^.!?;*\n]{0,30}\b(?:cervix|pussy|cock|penis|her\s+entrance|(?:inside|deep\s+in)\s+(?:me|him|them|you|her)(?=$|[^\w\s]|\s+(?:and|as|again|while)\b))/i,
   /\b(?:cervix|pussy|entrance|opening|core)\b[\s\S]{0,30}\b(?:clench|stretch|grip|squeeze|adjust|takes|swallow|hug)\w*/i,
 ];
 function detectCreampie(text, engine) {
@@ -7973,7 +7988,15 @@ function createPregnancyFSM(engine) {
 }
 const PREGNANCY_ODDS = { normal: 4, breeder: 85, bull: 90, breeder_and_bull: 97 };
 function isPregnancyEligible(state) {
-  const g = (state.form && state.form.genitals) || state.genitals;
+  let g = (state.form && state.form.genitals) || state.genitals;
+  // v7.27.4 — green/red change no form, so no form record exists and a born-female (or FTM) body
+  // read as ineligible: the conception roll succeeded and the copy-back then deleted it. Read the
+  // body the way the legacy path does: the pill's own genitals, then the card's sex.
+  if (!g) {
+    const _pr = PILL_RULES[state.active_pill];
+    if (_pr && _pr.no_form_change && _pr.genitals) g = _pr.genitals;
+  }
+  if (!g && typeof currentGenitals === 'function') g = currentGenitals(state, state._card_sex, null);
   if (g !== 'vagina_only') return false;
   if (state.pregnancy && state.pregnancy.confirmed) return false;
   if (state.flags && state.flags.pregnancy_confirmed) return false;
@@ -8643,8 +8666,13 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillIn
   // round-trips through chat state. If a pending was recorded but the flag isn't live
   // (e.g. a reload happened between the offer turn and the intake turn), restore it so
   // the rebuild consumes the intake on its own instead of relying on the legacy path.
+  // v7.27.4 — the flag Map is shared by every chat this loaded engine serves, so a pending pill
+  // offered in one chat stayed live in the next ("Jules swallows it" took Sam's pill). The chat's
+  // own saved state decides: no saved pending here -> no pending; a saved one always re-seats it.
+  if (shadow && !(shadow._xr_pending_pill && shadow._xr_pending_pill.color) && engine.isFlagActive('pill_pending')) {
+    engine.clearFlag('pill_pending');
+  }
   if (shadow && shadow._xr_pending_pill && shadow._xr_pending_pill.color &&
-      !engine.isFlagActive('pill_pending') &&
       shadow._xr_pending_pill.color !== shadow.active_pill) {
     var _rp = shadow._xr_pending_pill;
     var _rpStale = (_rp._turn != null && shadow.turn != null && (shadow.turn - _rp._turn) > 10);
@@ -8844,6 +8872,7 @@ return {
   Session: climaxRefs.Session,
   Pregnancy: pregRefs.Pregnancy,
   refusesAntidoteOffer: _refusesAntidoteOffer,
+  antidoteIntakeText: _antidoteIntakeText,
   runTurn: runTurn,
   PILL_RULES: PILL_RULES,
 };
@@ -12275,12 +12304,15 @@ function _detectSlotRemovals(text, state) {
 // Penetration detection MIRRORS the rebuild's SEX_ENGAGEMENT_PATTERNS by design.
 // ─────────────────────────────────────────────────────────────────────────────
 const _ACT_PENETRATION = [
-  /\b(?:thrust|push|slide|sink|drive|enter|penetrat|plunge|bury|pump|stroke|pound|hammer|piston|buck)\w*[\s\S]{0,30}\b(?:into|inside|in\b|deep|deeper|her|me|you)/i,
+  // A motion verb plus a preposition also describes moving ordinary objects.
+  // Require intimate anatomy or a directly expressed movement into a person.
+  /\b(?:thrust|push|slid|sink|driv|enter|penetrat|plung|bur[yi]|pump|strok|pound|hammer|piston|buck)\w*\b[^.!?;*\n]{0,32}\b(?:cock|dick|penis|vagina|pussy|cervix|anus)\b/i,
+  /\b(?:thrust|push|slid|sink|driv|plung|pump|buck)\w*\s+(?:(?:myself|himself|herself|it|deep|deeper|slowly|hard)\s+)*(?:into|inside)\s+(?:him|me|you|them|her)(?=$|[^\w\s]|\s+(?:and|as|until|while|again|slowly|deep|hard)\b)/i,
   /\b(?:fuck|fucking|fucked|fucks)\b/i,
-  /\b(?:ride|riding|rode|rides)\b[\s\S]{0,20}\b(?:cock|dick|him|his)\b/i,
-  /\b(?:grind|grinding|grinds|grinded)\b[\s\S]{0,20}\b(?:against|on|onto|hips)\b/i,
+  /\b(?:ride|riding|rode|rides)\s+(?:(?:his|her|their|your|my|the)\s+(?:cock|dick)|(?:him|me|you|them))\b/i,
+  /\b(?:grind|grinding|grinds|ground)\s+(?:(?:my|his|her|your|their)\s+hips\b|(?:against|on|onto)\s+(?:(?:him|you|me|them)\b|(?:his|her|your|their|my)\s+hips\b|her(?=$|[^\w\s]|\s+(?:and|as|while|again)\b)))/i,
   /\b(?:cock|dick|shaft|girth|length)\b[\s\S]{0,30}\b(?:inside|filling|stretching|spreading|impal|buried|deep)/i,
-  /\b(?:hold|holding|held|pull|pulls|pulling|pulled|withdraw|withdraws|withdrew|rock|rocks|rocking)\b[\s\S]{0,30}\b(?:inside|deep|cervix|pussy|her\s+entrance|tip)/i,
+  /\b(?:hold|holding|held|pull|pulls|pulling|pulled|withdraw|withdraws|withdrew|rock|rocks|rocking)\b[^.!?;*\n]{0,30}\b(?:cervix|pussy|cock|penis|her\s+entrance|(?:inside|deep\s+in)\s+(?:me|him|them|you|her)(?=$|[^\w\s]|\s+(?:and|as|again|while)\b))/i,
 ];
 const _ACT_ORAL = [
   /\b(?:suck|sucking|sucks|sucked|blow(?:job|ing)?|deepthroat\w*)\b[\s\S]{0,25}\b(?:cock|dick|shaft|tip|head|it|him)\b/i,
@@ -12288,7 +12320,7 @@ const _ACT_ORAL = [
   /\b(?:guide|push|pull)\w*\s+(?:her|his)\s+head\b[\s\S]{0,25}\b(?:cock|dick|down)\b/i,
   /\bpull\w*\s+(?:out|free)\b[\s\S]{0,30}\b(?:cock|dick|shaft|length)\b/i,
   /\bguid\w*\s+(?:her|his)\s+hands?\b[\s\S]{0,25}\b(?:to|onto|around|over)\b/i,
-  /\b(?:stroke|jerk|pump|grip|wrap|grab)\w*[\s\S]{0,20}\b(?:cock|dick|shaft|length|it)\b/i,
+  /\b(?:stroke|jerk|pump|grip|wrap|grab)\w*\b[^.!?;*\n]{0,20}\b(?:cock|dick|penis|shaft)\b/i,
   /\bhandjob\b/i,
 ];
 const _ACT_GROPE = [
@@ -14460,6 +14492,7 @@ function detectEvents(messagesRecent, state, cardSex, rs, debug, personaState, p
 
     // Antidote routing to persona if first-person
     if (eventName === 'antidote_taken') {
+      if (!_xRebuildSystem.antidoteIntakeText(text)) continue;   // v7.27.4 — a mention is not intake
       if (_xRebuildSystem.refusesAntidoteOffer(state, lastUserText)) continue;
       const antidoteFp = /\bI\s+(?:also\s+|quickly\s+|finally\s+)?(?:take|swallow|pop|drink|down|use)\s+.*\bantidote\b/i;
       if (antidoteFp.test(lastUserText)) {
@@ -19830,12 +19863,15 @@ function _drinkPreparation(text, pending) {
 function _drinkConsumed(text, drinks, name, assistant) {
   // Require completed action by the character, with an object. Don't count an
   // offer, another person's action, an intention, or swallowing nervously.
-  const actor = (assistant ? 'I|' : '') + 'he|she|they|' + reEscape(name || 'the character');
+  // In a first-person reply, third-person pronouns describe someone else.
+  const actor = (assistant ? 'I|' : 'he|she|they|') + reEscape(name || 'the character');
   const noun = '(?:' + _drinkKinds + '|' + _drinkVessel + '|it)';
   const obj = '(?:(?:from|of|down|up|the|a|my|his|her|their|offered|spiked|laced|cool|cold|whole|entire)\\s+)*(' + noun + ')\\b';
   const action = new RegExp('\\b(?:' + actor + ')\\s+(?:drink(?:s)?|drank|sip(?:s|ped)?|gulp(?:s|ed)?|down(?:s|ed)?|finish(?:es|ed)?|tak(?:e|es)\\s+a\\s+(?:sip|drink))\\s+' + obj, 'ig');
   const kinds = Object.keys(drinks);
-  for (const clause of String(text || '').split(/[.!?;“”"\n]/)) {
+  // A character quoting someone who says "I drink the water" isn't drinking it.
+  const narration = String(text || '').replace(/“[^”]*”|"[^"]*"/g, ' ');
+  for (const clause of narration.split(/[.!?;\n]/)) {
     if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
     action.lastIndex = 0;
     let m = action.exec(clause);
@@ -19852,7 +19888,7 @@ function _drinkConsumed(text, drinks, name, assistant) {
   return null;
 }
 
-function _scrubCovertIntake(messages) {
+function _scrubCovertIntake(messages, name) {
   if (!messages || messages.length === 0) return { messages: messages, didScrub: false };
   // Strip the ENTIRE pill clause when a covert word is present.
   // Matches patterns like:
@@ -19900,7 +19936,7 @@ function _scrubCovertIntake(messages) {
         }
       }
       if (hidden && msg.role === 'assistant') {
-        const kind = _drinkConsumed(cleaned, waiting, '', true);
+        const kind = _drinkConsumed(cleaned, waiting, name, true);
         if (kind) {
           finished[kind] = waiting[kind];
           delete waiting[kind];
@@ -20990,7 +21026,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
       var _rScrubWords = _buildScrubWords(rs);
       var _rScrub = _scrubPillEffectNames(messages, _rScrubWords);
       var _rMsgs = _rScrub.didScrub ? _rScrub.messages : messages;
-      var _rCovert = _scrubCovertIntake(_rMsgs);
+      var _rCovert = _scrubCovertIntake(_rMsgs, name);
       _rMsgs = _rCovert.didScrub ? _rCovert.messages : _rMsgs;
       // v6.5.213: TX compression skipped on regen — prevents compressing the wrong message.
       // v7.24.3 — skipped only when the swipe IS the transformation turn. A swipe of any LATER
@@ -21497,7 +21533,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
     console.log('[XCW] Scrubbed effect names from pill references in messages');
   }
   // Strip covert-intake words so model can't react to knowledge it shouldn't have
-  const covertResult = _scrubCovertIntake(scrubResult.messages);
+  const covertResult = _scrubCovertIntake(scrubResult.messages, name);
   if (covertResult.didScrub) {
     scrubResult.messages = covertResult.messages;
     scrubResult.didScrub = true;

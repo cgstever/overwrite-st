@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.2",
+  "version": "7.27.3",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -16355,6 +16355,30 @@ function _txbBuild(cardBody, raw, rb, build, state, cardSex, color) {
   return out;
 }
 
+// Green preserves the physical track. Select its frame cue from BOTH body types.
+function greenBodyPath(cardBody, finish, rs) {
+  const labels = [cardBody.modifier, cardBody.build, ...(cardBody.build_keywords || [])];
+  const named = labels.filter(Boolean).map(value => String(value).trim().toLowerCase());
+  let start;
+  for (const label of named) {
+    start = label.split(/[^a-z]+/).find(word => _BLUE_FEM_BUILDS.includes(word));
+    if (start) break;
+  }
+  const path = (start || named[0] || 'unspecified build') + ' to female ' + finish;
+  let cue = '';
+  if (start === finish) {
+    cue = 'The build stays ' + finish + '. Describe only the measured changes.';
+  } else if (start) {
+    // In the shipped purple rows for *different* female frame types the opening
+    // clause describes the frame. The rest can assume a male origin or new anatomy.
+    const row = (rs.transformation_physical?.purple || {})[start + '_to_' + finish];
+    const split = row?.indexOf(' — ') ?? -1;
+    if (split > 0) cue = row.slice(0, split) + '.';
+  }
+  return 'Female ' + path + '. ' + (cue || 'Use the recorded changes to the frame.')
+    + ' Follow the starting measurements and rolled results for this character.';
+}
+
 function buildTransformationGuidance(pillDescriptor, cardBody, cardSex, rs, state) {
   const color = pillDescriptor.color || 'unknown';
   var modifier = pillDescriptor.body_modifier;
@@ -16439,10 +16463,39 @@ function buildTransformationGuidance(pillDescriptor, cardBody, cardSex, rs, stat
           weight: _sampleWeightRange(entry.weight), hips: entry.hips, band,
           bust: _sampleBustRange(entry.bust, band) };
         state.resolved_body = Object.assign({}, old, rolled);
-        const axes = ['height', 'weight', 'build', 'bust', 'hips'].filter(k => rolled[k]);
-        const lines = axes.map(k => '  <tx-body axis="' + k + '" to="' + _xmlAttr(rolled[k]) + '">' +
-          _xmlAttr(k === 'build' ? entry.build : String(rolled[k])) + '</tx-body>');
-        return lines.concat('<tx-direction>Only the body shape changes. Keep the character’s existing anatomy.</tx-direction>').join('\n');
+        // Reuse the paired physical guides only for traits this dose actually changes.
+        // Other axes in the cross-sex tables (voice, HRT, genitals) do not apply.
+        const raw = state._card_raw_text || '';
+        const start = _txbStart(cardBody, raw, cardSex);
+        const finish = _txbFinish(rolled, modifier, color);
+        const before = { height: cardBody.height_str, weight: cardBody.weight,
+          build: cardBody.build || (cardBody.build_keywords || [])[0], bust: cardBody.bust,
+          hips: cardBody.hips || (start.hips !== 'unstated' ? start.hips : '') };
+        const lines = [];
+        for (const axis of ['height', 'weight', 'build', 'bust', 'hips']) {
+          if (!rolled[axis]) continue;
+          const from = before[axis] || '';
+          let attr = ' from="' + _xmlAttr(from) + '" to="' + _xmlAttr(rolled[axis]) + '"';
+          let phrase = '';
+          if (axis === 'height' || axis === 'weight') attr += ' exact="yes"';
+          if (axis === 'height') {
+            const h0 = _inchesFromHeightStr(from), h1 = _inchesFromHeightStr(rolled.height);
+            if (h0 && h1) attr += ' inches="' + (h1 - h0) + '"';
+          } else if (['build', 'hips', 'bust'].includes(axis)) {
+            const origin = axis === 'build' ? from : axis === 'hips' && cardBody.hips
+              ? _txbLandWord(cardBody.hips, _TX_BODY.pairs.hips.start_rungs) : start[axis];
+            const cell = _TX_BODY.pairs[axis].cells[origin + ' -> ' + finish[axis]];
+            if (cell && (axis !== 'bust' || from)) phrase = _pick(cell.phrases);
+            if (!phrase && axis === 'build') phrase = entry.build;
+          }
+          lines.push('  <tx-body axis="' + axis + '"' + attr + '>' + _xmlAttr(phrase) + '</tx-body>');
+        }
+        const guide = 'This is a female-to-female change of build. The existing sex, genital anatomy, and character identity carry through. '
+          + 'Describe the physical differences from the starting body in the character’s own voice.'
+          + (state.arousal != null && state.arousal < 10 ? ' The character is not turned on.' : '');
+        lines.push('<body-path-guide>' + _xmlAttr(greenBodyPath(cardBody, rolled.modifier, rs)) + '</body-path-guide>');
+        lines.push('<shape-guide>' + guide + '</shape-guide>');
+        return lines.join('\n');
       }
     }
     var _hasSurrogateEff = effects.includes('surrogate')
@@ -19563,6 +19616,7 @@ function handleResponse({assistantText, userText, state, events, config}) {
     if (bodyResult && Object.keys(bodyResult).length > 0) {
       state.card_body = state.card_body || {};
       state.resolved_body = state.resolved_body || {};
+      if (explicitGreenBody) state.card_body.modifier = bodyResult.modifier;
       if (bodyResult.height) {
         state.card_body.height_str = bodyResult.height;
         state.resolved_body.height = bodyResult.height;
@@ -22200,8 +22254,16 @@ function _lpEnd(s) { s = String(s || '').trim(); return /[.!?…]$/.test(s) ? s 
 function _lpSentence(axis, a, frags, P) {
   var frag = frags[0] || '', fr = a.from || '', to = a.to || '';
   var tail = frag ? ': ' + frag + '.' : '.';
+  if (a.exact === 'yes' && (axis === 'height' || axis === 'weight')) {
+    const measure = axis === 'height' ? _inchesFromHeightStr : _lbsFromWeight;
+    const first = measure(fr), last = measure(to);
+    const origin = axis === 'weight' && first ? first + ' lbs' : fr;
+    if (first && first === last) return P.Pos + ' ' + axis + ' stays at ' + to + '.';
+    return P.Pos + ' ' + axis + (first ? ' goes from ' + origin + ' to ' : ' settles at ') + to + '.';
+  }
   if (axis === 'height') {
     var inch = a.inches || '';
+    if (inch === '0') return P.Pos + ' height stays the same.';
     if (/^-?\d+$/.test(inch)) {
       var n = Math.abs(+inch);
       var w = ({ 1: 'an inch', 2: 'a couple of inches', 3: 'about three inches', 4: 'about four inches', 5: 'about five inches', 6: 'about six inches' })[n] || ('about ' + n + ' inches');
@@ -22262,7 +22324,15 @@ function _lpTxProse(tx, name, male) {
   if (rest.length) { var at = body.genitals ? beats.length - 1 : beats.length; beats.splice(at, 0, rest); beatAxes.splice(at, 0, restAx); }
   // Anything else the block carries (rebirth, purple, antidote, user-transformation, ...): keep its
   // words, drop its markup and stat keys, so nothing the engine decided is lost.
-  var other = tx.replace(/<tx-body[\s\S]*?<\/tx-body>/g, '')
+  var shapeGuide = _lpTag(tx, 'shape-guide');
+  if (shapeGuide) {
+    const path = _lpTag(tx, 'body-path-guide');
+    if (path) {
+      shapeGuide += ' ' + path;
+      tx = tx.replace(/<body-path-guide>[\s\S]*?<\/body-path-guide>/g, '');
+    }
+  }
+  var other = tx.replace(/<tx-body[\s\S]*?<\/tx-body>/g, '').replace(/<shape-guide>[\s\S]*?<\/shape-guide>/g, '')
     .replace(/<(chest-color|genital-color|tx-felt|tx-portrait|tx-arousal|tx-identity|tx-reaction|tx-first|tx-direction)\b[\s\S]*?<\/\1>/g, '')
     .replace(/\(Body this turn:[^)]*\)/g, '')
     .replace(/<user-transformation[^>]*target-sex="([^"]*)"[^>]*\/>/g, ' You (the user) are transforming too, toward $1. ')
@@ -22278,8 +22348,9 @@ function _lpTxProse(tx, name, male) {
     var t = b.join(' ');
     return (i === beats.length - 1 && beats.length > 1 ? 'Last' : lead[Math.min(i, lead.length - 1)]) + ', ' + t.charAt(0).toLowerCase() + t.slice(1);
   });
-  var out = 'What happens in this reply: ' + name + "'s body transforms completely, start to finish, in " + paras.length + ' paragraphs, in this order.\n\n'
+  var out = 'What happens in this reply: ' + name + (shapeGuide ? "'s build changes" : "'s body transforms completely") + ', start to finish, in ' + paras.length + ' paragraphs, in this order.\n\n'
     + paras.join('\n\n');
+  if (shapeGuide) out = shapeGuide + '\n\n' + out;
   if (other) out += '\n\nAlso true this turn: ' + other;
   if (feel.length) out += '\n\nHow ' + name + ' takes it: ' + feel.map(function (f) { return _lpEnd(_lpCap(f)); }).join(' ');
   var _prof = (typeof globalThis !== 'undefined' && globalThis.XCW_PROFILE) || {};
@@ -22304,6 +22375,10 @@ function _lpTxProse(tx, name, male) {
     closingNote: 'Write the last paragraph of ' + name + "'s reply only: about " + Math.max(50, Math.round(pw * 0.8)) + ' words, first person, present tense, in ' + name + "'s voice. "
       + 'The change is finished.' + (feelTxt ? ' How ' + P.subj + ' takes it: ' + feelTxt : '') + ' End with one or two lines ' + P.subj + ' says to you. Prose only.',
   };
+  if (shapeGuide) {
+    plan.beatNotes = plan.beatNotes.map(note => shapeGuide + ' ' + note);
+    plan.closingNote = shapeGuide + ' ' + plan.closingNote;
+  }
   return { text: out, beats: beats.length, plan: plan };
 }
 

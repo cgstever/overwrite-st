@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.1",
+  "version": "7.27.2",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -7623,7 +7623,7 @@ function _firePillConsume(engine, color, state) {
     // v7.18.5 — pill counter (Cody: "reads like they take pills before need a counter").
     // While the count is 1, the fragment layer ships a FIRST line so the model can't
     // invent a pill history on a first intake; from 2 on, "the last time" is legitimate.
-    if (_t) _t._pill_count = (parseInt(_t._pill_count || 0, 10) || 0) + 1;
+    if (_t && !_t._accepted_drink_counted) _t._pill_count = (parseInt(_t._pill_count || 0, 10) || 0) + 1;
   }
 }
 
@@ -7684,7 +7684,14 @@ function registerPillIntake(engine) {
     // accepts both 'male' and 'female' bio sex — taker keeps cock + balls and
     // gains female body regardless of starting sex).
     const validSexes = Array.isArray(r.valid_birthSex) ? r.valid_birthSex : [r.valid_birthSex];
-    if (t.birthSex && !validSexes.includes(t.birthSex)) engine.setFlag('pill_invalid_for_gender', { ttl:1 });
+    let anatomySex = t.birthSex;
+    if (c === 'green' && engine.getFlagValue('pill_descriptor_body_modifier_present')) {
+      const genitals = (PILL_RULES[t.active_pill] || {}).genitals || (t.form || {}).genitals;
+      if (genitals === 'vagina_only' || genitals === 'both') anatomySex = 'female';
+      else if (/^penis_only/.test(genitals || '')) anatomySex = 'male';
+      else if (t._card_sex) anatomySex = pillTrack(_resolveSex(t._card_sex)) === VAGINA_TRACK ? 'female' : 'male';
+    }
+    if (anatomySex && !validSexes.includes(anatomySex)) engine.setFlag('pill_invalid_for_gender', { ttl:1 });
     // v7.13.9 — pregnancy blocks ALL pills (any color, incl. red/green). The pregnant body
     // rejects the compound; the dose is consumed but wasted. Same blocking wiring as
     // invalid_for_gender (apply/effects rules + TX backfill all require_not this flag).
@@ -7696,6 +7703,11 @@ function registerPillIntake(engine) {
     const c = engine.getFlagValue('pill_taken_this_turn'); const t = _getPillTarget(engine, state);
     if (t.active_pill === c) { engine.setFlag('pill_already_active_same_color', { ttl:1 }); return; }
     const r = PILL_RULES[c]; if (!r) return;
+    delete t._green_shape_genitals;
+    if (c === 'green' && engine.getFlagValue('pill_descriptor_body_modifier_present')) {
+      const prior = (PILL_RULES[t.active_pill] || {}).genitals || (t.form || {}).genitals;
+      t._green_shape_genitals = prior && prior !== 'natural' ? prior : 'vagina_only';
+    }
     t.active_pill = c;
     if (!r.no_form_change) { t.form = { sex: r.form_sex, genitals: r.genitals }; engine.setFlag('pill_just_transformed', { ttl:1 }); }
     const mod = engine.getFlagValue('pill_descriptor_body_modifier_present');
@@ -8513,7 +8525,7 @@ registerMasculinity(engine);
 // rebuild only fires on rare events MUST be pulled until rebuild's coverage matches.
 const REBUILD_OWNED_FIELDS = [
   'active_pill', 'active_effects',
-  'form', '_pending_body_modifier',
+  'form', '_pending_body_modifier', '_green_shape_genitals',
   // v7.8.1 — durable pending-pill record (rebuild-owned). The engine's pill_pending
   // flag lives in an in-memory Map (lost on process reload); this state field
   // round-trips through chat state and is rehydrated into the flag at the top of
@@ -8599,7 +8611,7 @@ const REBUILD_OWNED_FLAGS = [
   'statgen_done',
 ];
 
-function runTurn(realState, lastUserText, lastAssistantText, preSnapshot) {
+function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillInput) {
   // v7.7.0 — authoritative mode. If preSnapshot provided, evaluate from that
   // pre-legacy state so rebuild's outputs aren't compounded with legacy's.
   // After eval, copy rebuild-owned fields back to realState — rebuild wins.
@@ -8649,11 +8661,12 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot) {
   // AI narration describes what happens AFTER engine processes the user's message, so should not
   // move state. If the user wants something to happen, it must appear in their message.
   const text = (lastUserText || '');
-  detectPillColor(text, engine);
-  detectPillIntakeVerb(text, engine);
-  detectPillCovertIntake(text, engine);
-  detectPillIntakeForce(text, engine);
-  detectPillDescriptor(text, engine);
+  const intakeText = pillInput ?? text;
+  detectPillColor(intakeText, engine);
+  detectPillIntakeVerb(intakeText, engine);
+  detectPillCovertIntake(intakeText, engine);
+  detectPillIntakeForce(intakeText, engine);
+  detectPillDescriptor(intakeText, engine);
   if (!_refusesAntidoteOffer(shadow, text)) detectAntidote(text, engine);
   detectCreampie(text, engine);
   detectMaleOrgasmExternal(text, engine);
@@ -10805,11 +10818,15 @@ function _buildResistanceBeats(state) {
     var beats = _EFFECT_RESISTANCE_BEATS[beatsKey];
     if (!beats) continue;
 
-    var resist = resistance[eff];
-    if (resist == null) continue;
-    if (eff === 'breeder') resist = _breederEffectiveResistance(state);
-
-    var band = _effectResistanceBand(resist);
+    // Identity selects the narrative row. Legacy snapshots without a migrated
+    // identity still use their original effect-resistance cue.
+    var preference = state.identity;
+    if (state._return_identity_version !== 1 || !Number.isFinite(preference)) {
+      preference = resistance[eff];
+      if (preference == null) continue;
+      if (eff === 'breeder') preference = _breederEffectiveResistance(state);
+    }
+    var band = _effectResistanceBand(preference);
     var bandBeats = beats[band];
     if (!bandBeats) continue;
 
@@ -10862,6 +10879,7 @@ function _buildResistanceBeats(state) {
         var stat = statOrder[s2];
         if (!bandBeats[stat]) continue;
         var _txt = bandBeats[stat];
+        if (state._intake_consent === 'covert' && /\b(?:pill|dose|drug)\b/i.test(_txt)) continue;
         var _dup = false;
         for (var d = 0; d < _g.beats.length; d++) {
           if (_g.beats[d].stat === stat && _g.beats[d].text === _txt) { _dup = true; break; }
@@ -11705,6 +11723,7 @@ function buildAnatomyOverride(state, cardSex, rs) {
 }
 
 function currentGenitals(state, cardSex, rs) {
+  if (state.active_pill === 'green' && state._green_shape_genitals) return state._green_shape_genitals;
   const pill = state.active_pill;
   // pill_rules is authoritative — checked first, prevents stale model-written values
   if (pill && rs) {
@@ -14354,7 +14373,7 @@ function _executeSurrogateRevert(state, notes, rs) {
 // EVENT DETECTION & PROCESSING
 // ──────────────────────────────────────────────────────────────────────────────
 
-function detectEvents(messagesRecent, state, cardSex, rs, debug, personaState) {
+function detectEvents(messagesRecent, state, cardSex, rs, debug, personaState, pillMessages) {
   const events = {};
   const allText = messagesRecent.map(m => m.content || '').join('\n');
   const userText = messagesRecent.filter(m => m.role === 'user').map(m => m.content || '').join('\n');
@@ -14365,7 +14384,7 @@ function detectEvents(messagesRecent, state, cardSex, rs, debug, personaState) {
   // !personaIntake = third-person "She takes" → character taking the pill
   // Pass a lightweight persona state proxy so persona gets its own _pending_pill slot
   const personaStateForDetect = personaState || {};
-  const [color, descriptor, personaIntake] = parsePillFromIngest(messagesRecent, rs, state, debug);
+  const [color, descriptor, personaIntake] = parsePillFromIngest(pillMessages || messagesRecent, rs, state, debug);
   if (color) {
     if (personaIntake) {
       // Only fire if persona doesn't already have this pill active
@@ -16410,6 +16429,22 @@ function buildTransformationGuidance(pillDescriptor, cardBody, cardSex, rs, stat
   // Exception: bimbo or surrogate effect still gets a TX turn for its visual changes.
   // Surrogate is checked first so it wins when both are present (pregnancy is more specific).
   if (noChange) {
+    if (color === 'green' && modifier && state) {
+      if (modifier === 'slender') modifier = 'slim';
+      const entry = ((bm.pink || {}).modifiers || {})[modifier];
+      if (entry) {
+        const old = state.resolved_body || {};
+        const band = _sampleBandRange(entry.band || '');
+        const rolled = { modifier, build: modifier, height: _sampleHeightRange(entry.height),
+          weight: _sampleWeightRange(entry.weight), hips: entry.hips, band,
+          bust: _sampleBustRange(entry.bust, band) };
+        state.resolved_body = Object.assign({}, old, rolled);
+        const axes = ['height', 'weight', 'build', 'bust', 'hips'].filter(k => rolled[k]);
+        const lines = axes.map(k => '  <tx-body axis="' + k + '" to="' + _xmlAttr(rolled[k]) + '">' +
+          _xmlAttr(k === 'build' ? entry.build : String(rolled[k])) + '</tx-body>');
+        return lines.concat('<tx-direction>Only the body shape changes. Keep the character’s existing anatomy.</tx-direction>').join('\n');
+      }
+    }
     var _hasSurrogateEff = effects.includes('surrogate')
                         || (state && (state.active_effects || []).includes('surrogate'));
     if (_hasSurrogateEff && state) {
@@ -16870,7 +16905,7 @@ function buildTransformationGuidance(pillDescriptor, cardBody, cardSex, rs, stat
   const _intakeConsent = (state && state._intake_consent) || 'voluntary';
   var _intakeRegister;
   if (_intakeConsent === 'covert') {
-    _intakeRegister = 'INTAKE: covert (drink/food was dosed without their knowledge). The character did NOT know this was a pill until the body started changing. Render the realization moment when changes start: shock at having been dosed, betrayal, "what did you do to me." This is the framing for the act of intake, separate from how they feel about the body itself.';
+    _intakeRegister = 'The physical sensations arrive unexpectedly. Describe what the character can feel. The cause is unknown.';
   } else if (_intakeConsent === 'forced') {
     _intakeRegister = 'INTAKE: forced (held down, pried open, made to swallow). The character physically resisted and was overpowered. Render acknowledgment of the force, defiance or fear from being overridden, body changing despite their will. Restraints / pinning are valid framing if the user message included that.';
   } else {
@@ -17749,7 +17784,7 @@ function evaluateFragments(state, events, cardSex, rs, full) {
         const _rtbl2 = (pill === 'purple')
           ? (_PILL_REACTION.purple[_originPolarity(state) > 0 ? 'male' : 'female'] || {})
           : _PILL_REACTION[pill];
-        const _rxHide2 = (state._intake_consent === 'covert' && !state._breeder_first_climb_done);
+        const _rxHide2 = (state._intake_consent === 'covert');
         let _rxPool = ((_rtbl2[stat] || {})[_brk]) || [];
         if (_rxHide2) _rxPool = _rxPool.filter(x => !/\bpill\b/i.test(x));
         const rxStat = _pickU(_rxPool);
@@ -17780,7 +17815,7 @@ function evaluateFragments(state, events, cardSex, rs, full) {
     // climb not yet closed — same condition as v7.7.32), the character doesn't know a
     // pill exists, so reaction phrases that name "the pill" must not ship. The green/red
     // tables carry 9 such phrases each; pink/blue/purple have none. Scrub-probe verified.
-    const _rxHidePill = (state._intake_consent === 'covert' && !state._breeder_first_climb_done);
+    const _rxHidePill = (state._intake_consent === 'covert');
     const _rpool = [];
     for (const _rs of ['CON', 'INT', 'WIS', 'CHA', 'DOM', 'SUB']) {
       const _ra = ((_rtbl[_rs] || {})[_rbrk]) || [];
@@ -18309,7 +18344,7 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
   var _txPillRule = _txColor ? ((rs.pill_rules || {})[_txColor] || {}) : {};
   var _txHasBimbo = _txCandidate && ((_txCandidate.effects || []).includes('bimbo') || (_txCandidate.effects || []).includes('pinup'));
   var _txHasSurrogate = _txCandidate && (_txCandidate.effects || []).includes('surrogate');
-  var _isTxTurn = !!(_txCandidate && (!_txPillRule.no_form_change || _txHasBimbo || _txHasSurrogate));
+  var _isTxTurn = !!(_txCandidate && (!_txPillRule.no_form_change || _txColor === 'green' && _txCandidate.body_modifier || _txHasBimbo || _txHasSurrogate));
 
   // ── Character body attributes ──
   var resolved = state.resolved_body;
@@ -18632,7 +18667,7 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
   // changing for unknown reasons, matching the character's POV. Once the first
   // creampie-orgasm closes the loop (_breeder_first_climb_done flips), the
   // character has put the pieces together and the pill attribute reappears.
-  var _hidePillForCovert = (state._intake_consent === 'covert' && !state._breeder_first_climb_done);
+  var _hidePillForCovert = state._intake_consent === 'covert';
   if (state.active_pill && !_hidePillForCovert) {
     _stateAttrs.push('pill="' + _xmlAttr(state.active_pill) + '"');
   }
@@ -19400,6 +19435,20 @@ function handleResponse({assistantText, userText, state, events, config}) {
   console.log('[XCW] handleResponse called, text length:', (assistantText || '').length);
   const rs = config;
 
+  // Re-evaluate on every accepted reply, including swipes. A replacement
+  // that leaves the glass untouched cancels the previous reply's receipt.
+  if (state._drank_prepared) {
+    state._pill_count = Math.max(0, (state._pill_count || 1) - 1);
+    delete state._drank_prepared;
+  }
+  if (state._prepared_drinks) {
+    const prose = String(assistantText || '').split(/<scene_state\b|\[SCENE_STATE\]/i)[0];
+    const drank = _drinkConsumed(prose, state._prepared_drinks, state._card_name, true);
+    if (drank) {
+      state._drank_prepared = drank;
+      state._pill_count = (Number(state._pill_count) || 0) + 1;
+    }
+  }
   // Parse scene tracker
   const sceneData = parseSceneTracker(assistantText || '', rs);
   if (sceneData) {
@@ -19460,7 +19509,8 @@ function handleResponse({assistantText, userText, state, events, config}) {
       console.log('[BODY] No pill_taken event but BODY_RESULT tag found — parsing anyway');
     }
     // Try structured [BODY_RESULT: ...] tag first
-    let bodyResult = parseBodyResultTag(assistantText || '', rs);
+    const explicitGreenBody = state.active_pill === 'green' && state._green_shape_genitals && state.resolved_body?.modifier;
+    let bodyResult = explicitGreenBody ? Object.assign({}, state.resolved_body) : parseBodyResultTag(assistantText || '', rs);
     if (bodyResult) {
       console.log('[BODY] parsed from tag:', JSON.stringify(bodyResult));
     } else {
@@ -19532,17 +19582,17 @@ function handleResponse({assistantText, userText, state, events, config}) {
       console.log('[BODY] Applied to state:', JSON.stringify(state.resolved_body));
 
       // Re-apply bimbo body overrides — model/tag output must not clobber engine-set values
-      if (state._bimbo_body_overrides) {
+      if (!explicitGreenBody && state._bimbo_body_overrides) {
         state.resolved_body = Object.assign(state.resolved_body, state._bimbo_body_overrides);
         console.log('[BODY] Re-applied bimbo overrides:', JSON.stringify(state._bimbo_body_overrides));
       }
       // Surrogate body mark (post-pregnancy lasting +cups/wider hips) — applies between bimbo and active surrogate overlay
-      if (state._surrogate_mark_overrides) {
+      if (!explicitGreenBody && state._surrogate_mark_overrides) {
         state.resolved_body = Object.assign(state.resolved_body, state._surrogate_mark_overrides);
         console.log('[BODY] Re-applied surrogate mark:', JSON.stringify(state._surrogate_mark_overrides));
       }
       // Active surrogate overrides take precedence (pregnancy trumps everything else)
-      if (state._surrogate_body_overrides) {
+      if (!explicitGreenBody && state._surrogate_body_overrides) {
         state.resolved_body = Object.assign(state.resolved_body, state._surrogate_body_overrides);
         console.log('[BODY] Re-applied surrogate overrides:', JSON.stringify(state._surrogate_body_overrides));
       }
@@ -19694,6 +19744,60 @@ function _scrubPillEffectNames(messages, scrubWords) {
 // Strip covert-intake words (laced, spiked, drugged) from messages so the model
 // doesn't know the drink was tampered with.  The engine already detected the pill
 // intake; now we erase the evidence before the model sees the conversation.
+// Hidden drink preparations are private game events. Only their visible action goes
+// into story history. The descriptor is routed through normal intake after consumption.
+const _drinkKinds = 'water|coffee|tea|wine|beer|juice|lemonade|soda|milk|smoothie|cocktail|drink|liquid';
+const _drinkVessel = 'glass|cup|mug|bottle';
+const _drinkName = '(?:(?:a|an|the|his|her|their|my|your)\\s+)?(?:(?:' + _drinkVessel + ')\\s+of\\s+)?(?:' + _drinkKinds + '|' + _drinkVessel + ')\\b';
+const _drinkDose = '(?:(?:pink|blue|purple|green|red)\\s+(?:[\\w-]+\\s+){0,6})?(?:pill|capsule|tablet|dose)\\b';
+const _drinkPrep = new RegExp('\\b(?:crush(?:es|ed)?(?:\\s+up)?|drop(?:s|ped)?|slip(?:s|ped)?|stir(?:s|red)?|mix(?:es|ed)?|dissolv(?:e|es|ed)|put(?:s)?)\\s+(?:up\\s+)?(?:an?\\s+|the\\s+)?(' + _drinkDose + '|it)\\s+(?:in(?:to)?|inside)\\s+(' + _drinkName + ')', 'i');
+const _drinkLaced = new RegExp('\\b(?:lace[ds]?|spike[ds]?|dose[ds]?|drug(?:s|ged)?)\\s+(' + _drinkName + ')\\s+with\\s+(?:an?\\s+|the\\s+)?(' + _drinkDose + ')', 'i');
+const _drinkOffered = new RegExp('\\b(' + _drinkName + ')[, ]+\\s*(?:laced|spiked|dosed|drugged)\\s+with\\s+(?:an?\\s+|the\\s+)?(' + _drinkDose + ')', 'i');
+
+function _drinkPreparation(text, pending) {
+  const direct = _drinkPrep.exec(text);
+  const m = direct || _drinkLaced.exec(text) || _drinkOffered.exec(text);
+  if (!m) return null;
+  const beforeVerb = text.slice(0, m.index).split(/[.!?;*\n]/).pop();
+  if (/\b(?:never|don['’]?t|didn['’]?t|won['’]?t|do not|did not|would|could|might|going to|plan to)\s*$/i.test(beforeVerb)) return null;
+  const carrier = direct ? m[2] : m[1];
+  let dose = direct ? m[1] : m[2];
+  if (!/\b(pink|blue|purple|green|red)\b/i.test(dose)) {
+    if (!pending) return null;
+    dose = pending;
+  }
+  const kind = carrier.toLowerCase().split(/\s+/).pop();
+  let visible = text.slice(0, m.index) + (direct || _drinkLaced.test(text) ? 'prepare ' : '') + carrier + text.slice(m.index + m[0].length);
+  // Private parenthetical from the real offer. Keep the spoken dialogue after it.
+  visible = visible.replace(/,?\s*(?:[\w'-]+\s+){1,3}(?:won['’]?t|doesn['’]?t|will not|does not)\s+know\b[^*“”.!?"\n]*\b(?:pill|dose|water|drink)\b/ig, '');
+  return { kind, dose, visible };
+}
+
+function _drinkConsumed(text, drinks, name, assistant) {
+  // Require completed action by the character, with an object. Don't count an
+  // offer, another person's action, an intention, or swallowing nervously.
+  const actor = (assistant ? 'I|' : '') + 'he|she|they|' + reEscape(name || 'the character');
+  const noun = '(?:' + _drinkKinds + '|' + _drinkVessel + '|it)';
+  const obj = '(?:(?:from|of|down|up|the|a|my|his|her|their|offered|spiked|laced|cool|cold|whole|entire)\\s+)*(' + noun + ')\\b';
+  const action = new RegExp('\\b(?:' + actor + ')\\s+(?:drink(?:s)?|drank|sip(?:s|ped)?|gulp(?:s|ed)?|down(?:s|ed)?|finish(?:es|ed)?|tak(?:e|es)\\s+a\\s+(?:sip|drink))\\s+' + obj, 'ig');
+  const kinds = Object.keys(drinks);
+  for (const clause of String(text || '').split(/[.!?;“”"\n]/)) {
+    if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
+    action.lastIndex = 0;
+    let m = action.exec(clause);
+    // Alexander describes liquid going down his throat in first person.
+    if (!m && assistant) m = /\b(water|liquid|coffee|tea|juice|wine)\s+(?:slide|slip|flow|go|run)s?\s+down\s+my\s+throat\b/i.exec(clause);
+    if (!m) continue;
+    const object = m[1].toLowerCase();
+    if (drinks[object]) return object;
+    if (/^(?:it|liquid|glass|cup|bottle|mug|drink)$/.test(object) && kinds.length === 1) {
+      const named = clause.match(new RegExp('\\b(?:' + _drinkKinds + ')\\b', 'ig')) || [];
+      if (!named.some(n => !/^(?:liquid|drink)$/i.test(n) && n.toLowerCase() !== kinds[0])) return kinds[0];
+    }
+  }
+  return null;
+}
+
 function _scrubCovertIntake(messages) {
   if (!messages || messages.length === 0) return { messages: messages, didScrub: false };
   // Strip the ENTIRE pill clause when a covert word is present.
@@ -19717,6 +19821,10 @@ function _scrubCovertIntake(messages) {
   );
   // Pattern 3: bare covert word with no color (e.g. "the laced drink")
   var bareRe = /\b(?:laced|spiked|drugged)\b\s*/gi;
+  let previousDose = null;
+  const waiting = {};
+  const finished = {};
+  let hidden = false;
 
   var didScrub = false;
   var out = [];
@@ -19724,6 +19832,32 @@ function _scrubCovertIntake(messages) {
     var msg = messages[i];
     if (msg && msg.content && typeof msg.content === 'string') {
       var cleaned = msg.content;
+      if (msg.role === 'user') {
+        const preparation = _drinkPreparation(cleaned, previousDose);
+        if (preparation) {
+          cleaned = preparation.visible;
+          waiting[preparation.kind] = preparation.dose;
+          delete finished[preparation.kind];
+          hidden = true;
+          previousDose = null;
+        } else {
+          const dose = cleaned.match(new RegExp('\\b' + _drinkDose, 'i'));
+          if (dose) previousDose = dose[0];
+        }
+      }
+      if (hidden && msg.role === 'assistant') {
+        const kind = _drinkConsumed(cleaned, waiting, '', true);
+        if (kind) {
+          finished[kind] = waiting[kind];
+          delete waiting[kind];
+        }
+        // Legacy replies may have leaked the secret before history was scrubbed.
+        cleaned = cleaned.replace(/(?:maybe\s+)?it['’]s\s+(?:just\s+)?(?:the\s+)?(?:lingering\s+)?effects?\s+of\s+the\s+pill[, ]*(?:but\s+)?/ig, '')
+          .replace(/\s*[-–—]\s*nothing unusual or medicinal\b/ig, '');
+      } else if (hidden && msg.role === 'user') {
+        const recap = /^\s*\*?([\w'-]+)\s+(?:drinks|sips|finishes)\s+(?:the\s+)?(?:spiked|laced|dosed)\s+([\w-]+)[.!]?\*?\s*$/i.exec(cleaned);
+        if (recap && finished[recap[2].toLowerCase()]) cleaned = '*' + recap[1] + ' has finished the ' + recap[2] + '.*';
+      }
       // Apply in order: longest match first
       cleaned = cleaned.replace(fullClauseRe, '');
       cleaned = cleaned.replace(shortClauseRe, '');
@@ -20070,7 +20204,7 @@ function _applyTxSummaries(messages, state) {
       // v7.24.3 — local prose mode: the summary is plain narration, not a <tx-result> tag to copy
       var _sumText = summary;
       if (_LOCAL_PROSE_MODE && !(typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false)) {
-        _sumText = '*I swallowed the pill and the change ran its course: ' + String(summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').replace(/\s*Settled\.?\s*$/, '').trim() + '. It is finished; this is my body now.*';
+        _sumText = (state._intake_consent === 'covert' ? '*My body changed: ' : '*I swallowed the pill and the change ran its course: ') + String(summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').replace(/\s*Settled\.?\s*$/, '').trim() + '. It is finished; this is my body now.*';
       }
       copy.content = _sumText;
       out.push(copy);
@@ -20128,7 +20262,8 @@ function _beatExtractBeats(userText, assistantText, prevState, currentState) {
     var pillColor = (pillDesc && pillDesc.color) || currentState.active_pill || 'unknown';
     beats.push({
       type: 'physical',
-      text: (currentState._card_name || 'Character') + ' took a ' + pillColor + ' X-Change pill.',
+      text: (currentState._card_name || 'Character') + (currentState._intake_consent === 'covert'
+        ? ' experienced an unexpected change.' : ' took a ' + pillColor + ' X-Change pill.'),
       importance: 3
     });
   }
@@ -20161,7 +20296,7 @@ function _beatExtractBeats(userText, assistantText, prevState, currentState) {
   if (newEffects.length > 0) {
     beats.push({
       type: 'physical',
-      text: 'A new pill effect took hold.',
+      text: currentState._intake_consent === 'covert' ? 'A new sensation took hold.' : 'A new pill effect took hold.',
       importance: 2
     });
   }
@@ -20962,9 +21097,13 @@ function processTurn({systemText, messages, state, personaState, config, charNam
 
   // Event detection
   const notes = [];
-  const recentForIntake = recent.length > 0 && recent[recent.length - 1].role === 'assistant'
-    ? recent.slice(0, -1)
-    : recent;
+  const visibleRecent = recent.map(m => {
+    const prep = m.role === 'user' && _drinkPreparation(m.content);
+    return prep ? Object.assign({}, m, { content: prep.visible }) : m;
+  });
+  const recentForIntake = visibleRecent.length > 0 && recent[recent.length - 1].role === 'assistant'
+    ? visibleRecent.slice(0, -1)
+    : visibleRecent;
 
   console.log('[XCW] Pill state: pending=' + (state._pending_pill || 'none') +
     ' active=' + (state.active_pill || 'none') +
@@ -20982,6 +21121,57 @@ function processTurn({systemText, messages, state, personaState, config, charNam
   // character taking it. Consumed once, here, so a swipe of the next reply cannot re-fire it
   // (the normal TX swipe-reroll path takes over from the state this leaves behind).
   let _detectWindow = recentForIntake;
+  const drinks = state._prepared_drinks || {};
+  const loose = state._xr_pending_pill;
+  const looseDose = loose && [loose.color, loose.modifier, ...(loose.effects || []), 'pill'].filter(Boolean).join(' ');
+  const preparation = _drinkPreparation(lastUserMsg, looseDose);
+  let acceptedDrink = state._drank_prepared;
+  const countedAtIngest = !!acceptedDrink;
+  delete state._drank_prepared;
+  let migratedLoose = false;
+  if (looseDose && !Object.keys(drinks).length && !preparation) {
+    // An older save could have filed a hidden drink as a loose pill. Only
+    // migrate when its saved offer turn is visible and identifies this carrier.
+    const userIdx = recent.map(m => m.role).lastIndexOf('user');
+    const older = recent.slice(0, userIdx);
+    const offer = older.filter(m => m.role === 'user').pop();
+    const prior = offer && _drinkPreparation(offer.content);
+    if (prior && parsePillDescriptor(prior.dose, rs).color === loose.color) {
+      drinks[prior.kind] = prior.dose;
+      migratedLoose = true;
+      const reply = older[older.length - 1];
+      if (reply?.role === 'assistant') acceptedDrink = _drinkConsumed(reply.content, drinks, name, true);
+    }
+  }
+  const receipt = acceptedDrink && drinks[acceptedDrink];
+  if (receipt) {
+    delete drinks[acceptedDrink];
+    if (_xrPreSnapshot && countedAtIngest) _xrPreSnapshot._accepted_drink_counted = true;
+  }
+  if (preparation) {
+    drinks[preparation.kind] = preparation.dose;
+  }
+  if (migratedLoose || (looseDose && preparation?.dose === looseDose)) {
+    delete state._pending_pill;
+    delete state._pending_pill_text;
+    delete state._xr_pending_pill;
+    if (_xrPreSnapshot) delete _xrPreSnapshot._xr_pending_pill;
+    _xRebuildSystem.engine.clearFlag('pill_pending');
+  }
+  const visibleAction = preparation ? preparation.visible : lastUserMsg;
+  const userDrink = _drinkConsumed(visibleAction, drinks, name, false);
+  const consumedDose = receipt || (userDrink && drinks[userDrink]);
+  if (!receipt && userDrink) delete drinks[userDrink];
+  if (Object.keys(drinks).length) state._prepared_drinks = drinks;
+  else delete state._prepared_drinks;
+  const privateIntake = consumedDose ? name + ' swallows the ' + consumedDose + ' (covert: spiked).' : null;
+  if (preparation || consumedDose || Object.keys(drinks).length) {
+    // Both detectors read this private window; the synthetic intake never goes into chat history.
+    _detectWindow = recentForIntake.slice();
+    const lastInput = _detectWindow.map(m => m.role).lastIndexOf('user');
+    _detectWindow[lastInput] = Object.assign({}, _detectWindow[lastInput], { content: visibleAction });
+    delete state._declared_intake;
+  }
   if (state && state._declared_intake) {
     const _dc = state._declared_intake;
     delete state._declared_intake;
@@ -20996,7 +21186,8 @@ function processTurn({systemText, messages, state, personaState, config, charNam
     console.log('[XCW] Declared intake injected for detection: ' + _line);
     }
   }
-  const events = detectEvents(_detectWindow, state, sex, rs, false, personaState);
+  const events = detectEvents(_detectWindow, state, sex, rs, false, personaState,
+    privateIntake ? [{ role: 'user', content: privateIntake }] : null);
 
   if (events.pill_taken) {
     console.log('[XCW] PILL TAKEN: color=' + events.pill_taken + ' → _pill_descriptor_this_turn will be set');
@@ -21021,7 +21212,8 @@ function processTurn({systemText, messages, state, personaState, config, charNam
       state,
       _xrLastUser ? _xrLastUser.content : '',
       _xrLastAsst ? _xrLastAsst.content : '',
-      _xrPreSnapshot
+      _xrPreSnapshot,
+      privateIntake
     );
     // v7.7.2 — antidote also clears legacy pending-pill markers (these aren't in
     // REBUILD_OWNED_FIELDS, so the copy-back doesn't propagate the clear).
@@ -21096,7 +21288,7 @@ function processTurn({systemText, messages, state, personaState, config, charNam
       var _xrPillRule = (rs.pill_rules || {})[_xrPillColor] || {};
       var _xrPillFx = _xRebuildSystem.engine.getFlagValue('pill_descriptor_effects_present') || [];
       var _xrPillMod = _xRebuildSystem.engine.getFlagValue('pill_descriptor_body_modifier_present') || null;
-      var _xrTxNeeded = !_xrPillRule.no_form_change ||
+      var _xrTxNeeded = !_xrPillRule.no_form_change || (_xrPillColor === 'green' && _xrPillMod) ||
         (_xrPillFx && (_xrPillFx.indexOf('bimbo') >= 0 || _xrPillFx.indexOf('pinup') >= 0 || _xrPillFx.indexOf('surrogate') >= 0));
       if (_xrTxNeeded && !state._pill_descriptor_this_turn) {
         state._pill_descriptor_this_turn = {
@@ -21169,6 +21361,9 @@ function processTurn({systemText, messages, state, personaState, config, charNam
   // to improvise a transformation from the chat text.
   if (_xRebuildSystem.engine.isFlagActive('pill_blocked_pregnant')) {
     state._pill_blocked_pregnant_this_turn = true;
+  }
+  if (_xRebuildSystem.engine.isFlagActive('pill_invalid_for_gender') && state._pill_descriptor_this_turn?.color === 'green') {
+    delete state._pill_descriptor_this_turn;
   }
   if (_conceived && state._pill_descriptor_this_turn) {
     var _xrPillOk = _xRebuildSystem.engine.isFlagActive('pill_taken_this_turn') &&
@@ -22132,6 +22327,10 @@ function _lpIsMale(state, rs) {
   try {
     var d = state._pill_descriptor_this_turn || state._pending_pill_desc || {};
     var rule = ((rs && rs.pill_rules) || {})[d.color] || {};
+    if (rule.no_form_change) {
+      const character = _resolveSex(state._card_sex);
+      return character === 'male' || character === 'trans_male';
+    }
     return rule.form_sex === 'male';
   } catch (e) { return false; }
 }
@@ -22178,7 +22377,7 @@ function _localizeResult(res, state, rs) {
           _lv += ' Masculinity: ' + _mc + '/100 (100 = fully masculine, 0 = fully feminine), ' + _mcTxt + '.';
         }
         if (state.active_pill || state._pill_count || state.identity === 0) {
-          _lv += ' About returning to the pre-pill body: ' + _identityWord(state.identity) + '.';
+          _lv += ' About returning to the previous form: ' + _identityWord(state.identity) + '.';
         }
         if (_react) _lv += ' ' + _react.trim().replace(/\.$/, '').replace(/^./, function (c) { return c.toUpperCase(); }) + '.';
         _lv += ' Write ' + _nmL + ' at exactly this level.';
@@ -22189,6 +22388,7 @@ function _localizeResult(res, state, rs) {
       // thin line ("she swallows it") or invented a change (30-card ladder: 18/60 thin on Qwen3 4B).
       var _pd = state._pill_descriptor_this_turn;
       if (_pd && _pd.color) {
+        const source = state._intake_consent === 'covert' ? 'an unfamiliar sensation' : 'the ' + _pd.color + ' pill';
         var _nm0 = res.name || 'She';
         var _act = state.active_effects || [];
         var _effs = (_pd.effects || []).filter(function (e) { return _act.indexOf(e) >= 0; });
@@ -22198,9 +22398,9 @@ function _localizeResult(res, state, rs) {
           return r ? String(r).replace(/^RULE:\s*/i, '').trim() : ('the ' + e + ' effect takes hold');
         });
         res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: _effs.length
-          ? 'Note: the ' + _pd.color + ' pill takes hold in this reply. No sex change happens. What it does: ' + _rules.join(' ')
+          ? 'Note: ' + source + ' takes hold in this reply. No sex change happens. What it does: ' + _rules.join(' ')
             + ' Write about 150 to 250 words as ' + _nm0 + ' feeling it take hold, then reacting to you. "I" is ' + _nm0 + ' and "you" is the user; never write the user\'s actions or thoughts.'
-          : 'Note: the ' + _pd.color + ' pill has no effect on ' + _nm0 + ': nothing about the body or mind changes. Write ' + _nm0
+          : 'Note: ' + source + ' has no effect on ' + _nm0 + ': nothing about the body or mind changes. Write ' + _nm0
             + '\'s reaction, without inventing any change. "I" is ' + _nm0 + ' and "you" is the user; never write the user\'s actions or thoughts. Answer in a few sentences.' }]);
         return res;
       }
@@ -22208,15 +22408,15 @@ function _localizeResult(res, state, rs) {
         var _done = String(state._tx_summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').trim();
         var _nm = res.name || 'She';
         res.inject = (res.inject || []).concat([{ position: 'after_last_user', text:
-          'Note: the pill was already swallowed and ' + _nm + "'s transformation already finished in the last reply (" + _done + ') '
-          + 'Do not describe taking the pill again and do not describe any more changes: the body is final. '
+          (state._intake_consent === 'covert' ? 'Note: ' : 'Note: the pill was already swallowed and ') + _nm + "'s transformation already finished in the last reply (" + _done + ') '
+          + 'The body is final. '
           + 'Write ' + _nm + "'s answer to what you just said: \"I\" is " + _nm + ' (never "she" or "he") and "you" is the user; never write the user\'s actions or thoughts. Answer in a few sentences.' }]);
       }
       return res;
     }
     var name = res.name || 'She';
     var prose = _lpTxProse(state._tx_user_block, name, _lpIsMale(state, rs));
-    var returnPreference = ' Attitude toward returning to the pre-pill form: ' + _identityWord(state.identity) + '.';
+    var returnPreference = ' Attitude toward returning to the previous form: ' + _identityWord(state.identity) + '.';
     prose.text += returnPreference;
     prose.plan.closingNote += returnPreference;
     prose.plan.beatNotes = prose.plan.beatNotes.map(note => note + returnPreference);
@@ -23390,7 +23590,11 @@ function _scrubPillEffectText(text, config) {
     _cachedScrubCompiled = _buildScrubWords(rs);
     _cachedScrubConfig = rs;
   }
-  return _scrubText(text, _cachedScrubCompiled);
+  const cleaned = _scrubText(text, _cachedScrubCompiled);
+  return cleaned.split('\n').map(line => {
+    const prep = _drinkPreparation(line);
+    return prep ? prep.visible : line;
+  }).join('\n');
 }
 
 var _XCW_HUD_LS_KEY = 'ow-hud-open';

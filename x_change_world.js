@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.28.3",
+  "version": "7.29.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -7276,6 +7276,10 @@ const PILL_NOUNS = ['pill','dose','tablet','capsule','xchange','x-change','liqui
 const INTAKE_VERBS = ['take','takes','took','taking','taken','swallow','swallows','swallowed','swallowing','pop','pops','popped','popping','gulp','gulps','gulped','gulping','chew','chews','chewed','chewing','consume','consumes','consumed','consuming','ingest','ingests','ingested','ingesting','dissolve','dissolves','dissolved','dissolving','drink','drinks','drank','drunk','drinking','sip','sips','sipped','sipping','chug','chugs','chugged','chugging'];
 const COVERT_VERBS = ['laced','spiked','slipped','drugged','dosed'];
 const DESCRIPTOR_EFFECTS = ['breeder','bimbo','pinup','denial','bull','compliant','submissive','psyche','surrogate'];
+// v7.29.0 — lactation pill words (Cody 12/21, his #9; like the game's Dairy Queen). Recognised in a pill's name only
+// ("green dairy pill"), never as an effect: they set the lactation state, so no effect table ever sees them.
+const LACTATION_WORDS = ['dairy','milk','lactation','lactating'];
+const _LACTATION_PILL_RE = new RegExp('\\b(?:' + LACTATION_WORDS.join('|') + ')\\b(?:\\s+[a-z-]+){0,3}?\\s+(?:pill|capsule|tablet|x-?change)\\b', 'i');
 // v7.7.23 — full list matches LORE_DATA.body_modifiers.{pink|purple|blue|red|green}.modifiers.
 // Was missing 'slim','busty','stocky' which appear in the data; their absence here meant
 // "pink slim pinup breeder pill" failed the strict offer pattern.
@@ -7316,7 +7320,7 @@ const PROXIMITY_CHARS = 40;
 function detectPillColor(text, engine) {
   if (!text || typeof text !== 'string') return null;
   const nounAlt    = PILL_NOUNS.join('|');
-  const effectsAlt = DESCRIPTOR_EFFECTS.join('|');
+  const effectsAlt = DESCRIPTOR_EFFECTS.concat(typeof LACTATION_WORDS !== 'undefined' ? LACTATION_WORDS : []).join('|');   // v7.29.0 — 'green dairy pill' still registers
   const bodyAlt    = BODY_MODIFIERS.join('|');
   // Branch A — transformation pills (pink/blue/purple): optional body modifier
   const branchA =
@@ -7400,6 +7404,7 @@ function detectPillDescriptor(text, engine) {
   if (fm === 'slender') fm = 'slim';   // v7.13.2 — 'slender' is a slim-synonym, not a distinct body key; normalize so it resolves (was silently dropped to random)
   if (fe.length) engine.setFlag('pill_descriptor_effects_present', { ttl: 1, value: fe });
   if (fm) engine.setFlag('pill_descriptor_body_modifier_present', { ttl: 1, value: fm });
+  if (typeof _LACTATION_PILL_RE !== 'undefined' && _LACTATION_PILL_RE.test(text)) engine.setFlag('pill_descriptor_lactation', { ttl: 1, value: true });   // v7.29.0
   return { effects: fe, modifier: fm };
 }
 
@@ -7655,7 +7660,7 @@ function _firePillConsume(engine, color, state) {
 function registerPillIntake(engine) {
   ['pill_color_detected','pill_intake_verb_seen','pill_intake_first_person','pill_intake_covert',
    'pill_intake_forced_phrasing','pill_intake_consent',
-   'pill_descriptor_effects_present','pill_descriptor_body_modifier_present',
+   'pill_descriptor_effects_present','pill_descriptor_body_modifier_present','pill_descriptor_lactation',
    'pill_taken_this_turn','pill_persona_target_this_turn',
    'pill_invalid_for_gender','pill_blocked_pregnant','pill_already_active_same_color','pill_just_transformed']
     .forEach(f => engine.registerFlag(f, { type:'turn_based_reset', ttl:1 }));
@@ -7675,6 +7680,7 @@ function registerPillIntake(engine) {
       color: engine.getFlagValue('pill_color_detected'),
       effects: engine.getFlagValue('pill_descriptor_effects_present') || null,
       modifier: engine.getFlagValue('pill_descriptor_body_modifier_present') || null,
+      lactation: engine.isFlagActive('pill_descriptor_lactation') || undefined,
     };
     engine.setFlag('pill_pending', { ttl: 10, value: _ppVal });
     // v7.8.1 — also persist to durable state (engine flag Map is in-memory only,
@@ -7682,7 +7688,7 @@ function registerPillIntake(engine) {
     // legacy state._pending_pill, which is character-root). _turn stamps the offer
     // turn for staleness expiry mirroring the flag's ttl.
     if (state && !engine.isFlagActive('pill_persona_target_this_turn')) {
-      var _dp = { color: _ppVal.color, effects: _ppVal.effects, modifier: _ppVal.modifier };
+      var _dp = { color: _ppVal.color, effects: _ppVal.effects, modifier: _ppVal.modifier, lactation: _ppVal.lactation };
       _dp._turn = (state.turn != null ? state.turn : null);
       state._xr_pending_pill = _dp;
     }
@@ -7696,6 +7702,7 @@ function registerPillIntake(engine) {
       // Restore descriptor flags from pending so applyDescriptorEffects can read them this turn
       if (p.effects && p.effects.length) engine.setFlag('pill_descriptor_effects_present', { ttl: 1, value: p.effects });
       if (p.modifier) engine.setFlag('pill_descriptor_body_modifier_present', { ttl: 1, value: p.modifier });
+      if (p.lactation) engine.setFlag('pill_descriptor_lactation', { ttl: 1, value: true });
     } else {
       color = p;  // backward compat: pre-v7.7.1 value was just a color string
     }
@@ -7738,6 +7745,7 @@ function registerPillIntake(engine) {
     if (!r.no_form_change) { t.form = { sex: r.form_sex, genitals: r.genitals }; engine.setFlag('pill_just_transformed', { ttl:1 }); }
     const mod = engine.getFlagValue('pill_descriptor_body_modifier_present');
     if (mod) t._pending_body_modifier = mod;
+    if (engine.isFlagActive('pill_descriptor_lactation')) t._lactation = { source: 'pill' };   // v7.29.0 — lasts until the antidote
   });
   engine.registerHandler('applyDescriptorEffects', state => {
     const t = _getPillTarget(engine, state);
@@ -7801,6 +7809,7 @@ function registerAntidote(engine) {
     const t = _getAntidoteTarget(engine, state);
     if (_isPregnancyLocked(t)) { engine.setFlag('antidote_blocked_by_pregnancy', { ttl:1 }); return; }
     delete t.active_pill;
+    delete t._lactation;   // v7.29.0 — the body revert ends lactation
     const tf = t.flags || {};
     t.active_effects = (t.active_effects || []).filter(e =>
       (e === 'bimbo' && tf.bimbo_permanent) || (e === 'psyche' && tf.psyche_permanent));
@@ -8069,6 +8078,11 @@ function registerPregnancy(engine, opts) {
     // The state.pregnancy object is NOT rebuild-owned and is often absent (e.g. a
     // pregnancy carried over from before this build, like Colt's), so check the flag first.
     var pregnant = !!((state.flags && state.flags.pregnancy_confirmed) || (state.pregnancy && state.pregnancy.confirmed));
+    // v7.29.0 — after a birth, lactation fades over the player's time skips (12 weeks).
+    if (!pregnant && state._lactation && state._lactation.weeks_left != null && state._last_time_skip_turn !== curTurn) {
+      state._lactation.weeks_left -= weeks;
+      if (state._lactation.weeks_left <= 0) delete state._lactation;
+    }
     if (pregnant && state._last_time_skip_turn !== curTurn) {
       // v7.10.0 — roll a hidden due-week (38–42) once per pregnancy; migrate a pregnancy
       // that predates it (conceived before v7.10.0) by seeding on the first skip. Fixed
@@ -8091,6 +8105,7 @@ function registerPregnancy(engine, opts) {
       }
       if (state._gestation_weeks >= 28) {
         state.flags.pregnancy_stage_late = true;
+        if (!state._lactation) state._lactation = { source: 'pregnancy' };   // v7.29.0 — milk comes in late in pregnancy
         if (Pregnancy.getState() === 'conceived' || Pregnancy.getState() === 'showing') Pregnancy.transition('late', 'time_skip');
       }
       // v7.10.0 — AUTO-BIRTH at term. Reaching the due-week delivers in this same scene:
@@ -8100,6 +8115,7 @@ function registerPregnancy(engine, opts) {
       // survives swipes of the birth turn.
       if (state._gestation_weeks >= state._due_week) {
         state._term_birth_fired_turn = curTurn;
+        state._lactation = { source: 'postpartum', weeks_left: 12 };   // v7.29.0 — nursing for 12 weeks after the birth
         Pregnancy.transition('delivered', 'term_birth');
         state.pregnancies_completed = (state.pregnancies_completed || 0) + 1;
         delete state.pregnancy; delete state._conception_turn;
@@ -8658,6 +8674,8 @@ const REBUILD_OWNED_FIELDS = [
   // never injected). Owning it means both engines' conception turn reaches real state. (The
   // legacy path also sets it; the pre-snapshot clone makes the copy-back idempotent.)
   '_conception_turn',
+  // v7.29.0 — lactation (Cody 12/21: "2 and 9 I would like"): {source, weeks_left}; rebuild-owned so swipes roll it back.
+  '_lactation',
   // v7.11.0 — outfit per-slot tracker, outfit identity meta, and the short
   // recently-removed-garments list (for "she puts her shirt back on" coherence).
   '_outfit_slots', '_outfit_meta', '_removed_garments',
@@ -8741,7 +8759,7 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillIn
     if (_rpStale) {
       delete shadow._xr_pending_pill;
     } else {
-      engine.setFlag('pill_pending', { ttl: 10, value: { color: _rp.color, effects: _rp.effects, modifier: _rp.modifier } });
+      engine.setFlag('pill_pending', { ttl: 10, value: { color: _rp.color, effects: _rp.effects, modifier: _rp.modifier, lactation: _rp.lactation } });
     }
   }
   // v7.7.9 — detectors scan ONLY user message, not assistant text.
@@ -17802,7 +17820,7 @@ function evaluateFragments(state, events, cardSex, rs, full) {
   const tierGroup = _TIER_BAND_GROUP[tier] || 'cold';
   const effects = state.active_effects || [];
   const statsDict = state.stats || {};
-  const isPregnant = ((state.flags || {}).pregnancy_confirmed) || false;
+  const isPregnant = !!state.flags?.pregnancy_confirmed && !_undiscovered(state);
 
   // v7.16.1 — SELECTION MEMORY moved up so picks can prefer unseen phrases at pick time
   // (was: pick random, then hard-drop if seen -> dropped the whole stat/layer and repeated).
@@ -17933,7 +17951,7 @@ function evaluateFragments(state, events, cardSex, rs, full) {
           : (eff === 'submissive') ? 'universal'
           : origin;
         // Surrogate pre-conception uses breeder tables; post-conception uses its own
-        const _effKey = (eff === 'surrogate' && !(state._surrogate_pregnant || state.surrogate_conceived)) ? 'breeder' : eff;
+        const _effKey = (eff === 'surrogate' && (_undiscovered(state) || !(state._surrogate_pregnant || state.surrogate_conceived))) ? 'breeder' : eff;
         effPhrase = _pickU(
           (((((_EFFECT_AROUSAL_EXPANDED[_effKey] || {})[_effOrigin] || {})[stat] || {})[effTier] || {})[val] || '')
         );
@@ -18332,7 +18350,7 @@ function getIdentityText(state) {
           : (eff === 'submissive') ? 'universal'
           : origin;
         // Surrogate pre-conception uses breeder tables; post-conception uses its own
-        const _idEffKey = (eff === 'surrogate' && !(state._surrogate_pregnant || state.surrogate_conceived)) ? 'breeder' : eff;
+        const _idEffKey = (eff === 'surrogate' && (_undiscovered(state) || !(state._surrogate_pregnant || state.surrogate_conceived))) ? 'breeder' : eff;
         effPhrase = _pick(
           ((((_EFFECT_IDENTITY_EXPANDED[_idEffKey] || {})[_idEffOrigin] || {})[stat] || {})[_effResBand(eff)] || {})[val] || ''
         );
@@ -18756,7 +18774,7 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
       }
     }
   }
-  if (_inMotherhood && rs.motherhood_mode_rule) {
+  if (_inMotherhood && !_undiscovered(state) && rs.motherhood_mode_rule) {
     _hardRuleTexts.push(rs.motherhood_mode_rule);
   }
   unlockedEffects.forEach(function(eff) {
@@ -18820,7 +18838,8 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
   }
 
   if (state && state._pill_blocked_pregnant_this_turn) {
-    _hardRuleTexts.push('PILL BLOCKED: the X-Change pill ' + name + ' just took has NO effect — her pregnant body rejects the compound. NO transformation, no new changes begin. Write the dose failing: swallowed, maybe a brief flush of warmth, then… nothing.');
+    if (_undiscovered(state)) _hardRuleTexts.push('The dose produces no visible change. The reason is unknown.');
+    else _hardRuleTexts.push('PILL BLOCKED: the X-Change pill ' + name + ' just took has NO effect — her pregnant body rejects the compound. NO transformation, no new changes begin. Write the dose failing: swallowed, maybe a brief flush of warmth, then… nothing.');
   }
   if (state && state._opening_rut && state._opening_rut.phrase) {
     _hardRuleTexts.push('OPENING RUT: the last ' + (state._opening_rut.count || 2) + ' replies ALL opened with "' + state._opening_rut.phrase + '…". That opener is BANNED this reply — do not start with those words or a near-variation. Open differently: mid-action, a physical sensation, the room, or a line of dialogue that is NOT the catchphrase. A signature catchphrase may appear at most ONCE per reply and never as the opening words.');
@@ -19141,10 +19160,10 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
       // block wins the slot, but DON'T silently drop the scene-jump — append it so the model still
       // cuts to the new scene/time instead of narrating the transformation in the old scene.
       if (state._scene_jump_this_turn) {
-        state._priority_directive_this_turn += '\n' + _buildSceneJumpBlock(state._scene_jump_this_turn);
+        state._priority_directive_this_turn += '\n' + _buildSceneJumpBlock(state._scene_jump_this_turn, state);
       }
     } else if (state._scene_jump_this_turn) {
-      state._priority_directive_this_turn = _buildSceneJumpBlock(state._scene_jump_this_turn);
+      state._priority_directive_this_turn = _buildSceneJumpBlock(state._scene_jump_this_turn, state);
     } else if (state._antidote_revert_this_turn) {
       // v7.10.11 — antidote reversion gets the same priority slot a pill TX would.
       state._priority_directive_this_turn = _buildAntidoteRevertBlock(state);
@@ -19217,6 +19236,8 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
   if (state) state._tx_lean_turn = _txLean;
   if (contrast && !_txLean) sections.push(contrast);
   if (sceneLines.length && !_txLean) sections.push(sceneLines.join('\n'));
+  const discoveryCue = _discoveryCue(state);
+  if (discoveryCue) sections.push('Character perspective: ' + discoveryCue);
   if (voiceLines.length) sections.push(voiceLines.join('\n'));
   if (stateLines.length && !_txLean) sections.push(stateLines.join('\n'));
   // v7.13.48 — the block is sent ONCE, on the user message. CORRECTION of what 7.13.46 and
@@ -19664,6 +19685,68 @@ function _proseSwallowsPill(text, name) {
   });
 }
 
+// Knowledge belongs to this chat and this pregnancy. The HUD and simulation use
+// the actual outcome; narration uses information available to the character.
+function _undiscovered(state) {
+  return state._pregnancy_discovery?.character === 'unknown';
+}
+
+function _discoveryCue(state) {
+  const cues = [];
+  const discovery = state._pregnancy_discovery;
+  if (discovery?.character === 'known') {
+    cues.push('You know you are pregnant' + (discovery.source === 'test' ? ' from your test result.' : '.'));
+  } else if (_undiscovered(state)) {
+    const weeks = Number(state._gestation_weeks || 0);
+    if (weeks >= 28) cues.push('You can feel movement beneath your rounded belly. Describe only what you can feel or see.');
+    else if (weeks >= 12) cues.push('Your waistband has grown tight. You have noticed the change without establishing its cause.');
+    else if (weeks >= 4) cues.push('You have noticed occasional queasiness. Its cause is uncertain.');
+  }
+  if (discovery?.shared) cues.push('You have already shared the news with your conversation partner.');
+  if (state._negative_test_turn != null && state._negative_test_turn >= state.turn)
+    cues.push('Your pregnancy test reads negative.');
+  if (state.active_pill && state._intake_consent === 'covert' && state._revealed_dose != null && state._revealed_dose === state._pill_count)
+    cues.push('You have been told your drink contained a pill.');
+  return cues.join(' ');
+}
+
+// Match a completed test or an addressed statement. An offer, question,
+// speculation, or watching a different person take a test proves nothing.
+function _observeDiscovery(state, text, role) {
+  const name = String(state._chosen_name || state._card_name || '').replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+  const subject = ['she', 'he', 'they', name, role === 'assistant' ? 'I' : 'you'].filter(Boolean).join('|');
+  const target = ['her', 'him', 'them', name, role === 'assistant' ? 'me' : 'you'].filter(Boolean).join('|');
+  const ownTest = new RegExp('^(?:' + subject + ') (?:takes?|took|uses?|used|reads?|read|checks?|checked) (?:an? |the |my |your |her |his |their )?(?:home )?pregnancy test(?:$| (?:and|in|at|alone)\\b)', 'i');
+  const informer = role === 'user' ? '(?:I|the doctor|the nurse)' : '(?:the doctor|the nurse)';
+  const shown = new RegExp('^' + informer + ' (?:shows?|showed) (?:' + target + ') (?:a|the|your|her|his|their) positive pregnancy test$', 'i');
+  const patient = role === 'assistant' ? "(?:I'm|I am|you're|you are)" : "(?:she's|she is|he's|he is|they're|they are|you're|you are)";
+  const told = new RegExp('^' + informer + ' (?:tells?|told|informs?|informed) (?:' + target + ')[ ,:]+(?:that )?' + patient + ' pregnant$', 'i');
+  const doseTold = new RegExp('^I (?:tell|told) (?:' + target + ')[ ,:]+(?:that )?(?:I (?:put|had put) a pill in (?:your|her|his|their|the) drink|there was a pill in (?:your|her|his|their|the) drink|(?:your|her|his|their|the) drink contained a pill)$', 'i');
+  const prose = String(text || '').split(/<scene[_-]state\b|\[scene_state\]/i)[0]
+    .replace(/’/g, "'").replace(/[*“”"]/g, '');
+  for (const part of prose.match(/[^.!?\n]+[.!?]?/g) || []) {
+    if (part.trimEnd().endsWith('?')) continue;
+    const line = part.trim().replace(/[.!]$/, '').trim();
+    if (ownTest.test(line) && !/\b(?:box|wrapper|package|unopened|unused|away|tomorrow)\b/i.test(line)) {
+      if (state._pregnancy_discovery) Object.assign(state._pregnancy_discovery, {character:'known', source:'test'});
+      else state._negative_test_turn = state.turn + (role === 'assistant' ? 1 : 0);
+    } else if (shown.test(line) || told.test(line) || (role === 'user' && /^you(?:'re| are) pregnant$/i.test(line))) {
+      if (state._pregnancy_discovery) Object.assign(state._pregnancy_discovery, {character:'known', source:'disclosure'});
+    }
+    if (state._pregnancy_discovery?.character === 'known') {
+      const sharedByCharacter = role === 'assistant' && /^I (?:tell|told) you[ ,:]+(?:that )?I(?:'m| am) pregnant$/i.test(line);
+      const sharedByPlayer = role === 'user' && (shown.test(line) || told.test(line)) && /^I /i.test(line);
+      if (sharedByCharacter || sharedByPlayer || (role === 'user' && /^you(?:'re| are) pregnant$/i.test(line))) {
+        state._pregnancy_discovery.shared = true;
+      }
+    }
+    if (role === 'user' && state.active_pill && state._intake_consent === 'covert' &&
+        (doseTold.test(line) || /^(?:your drink contained a pill|there was a pill in your drink)$/i.test(line))) {
+      state._revealed_dose = state._pill_count;
+    }
+  }
+}
+
 function handleResponse({assistantText, userText, state, events, config, followUp}) {
   // Python lines 15454-15496: Parse scene tracker, apply clothing arousal, body scan
   console.log('[XCW] handleResponse called, text length:', (assistantText || '').length);
@@ -19896,6 +19979,7 @@ function handleResponse({assistantText, userText, state, events, config, followU
   // ── Turn Log Compressor ─────────────────────────────────────────────
   // Compresses each turn into ~15-20 words for narrative memory.
   // Stored in state._turn_log, injected via buildStorySummary.
+  _observeDiscovery(state, assistantText, 'assistant');
   _compressTurnLog(assistantText || '', userText || '', state, events || {});
 
   // Strip tags from visible text (both scene tracker and body result)
@@ -21691,6 +21775,11 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   // resolved turn once, after copy-back; swipes returned before this point.
   const hadOrgasm = events.orgasm_this_turn || _xRebuildSystem.engine.isFlagActive('character_orgasm_this_turn');
   const conceived = !alreadyPregnant && state._conception_turn != null;
+  if (conceived) state._pregnancy_discovery = {character:'unknown'};
+  else if (!_conceived) delete state._pregnancy_discovery;
+  // Older saves already narrated confirmed pregnancy to the character.
+  else if (!state._pregnancy_discovery) state._pregnancy_discovery = {character:'known', source:'legacy'};
+  if (!followUp) _observeDiscovery(state, lastUserMsg, 'user');
   const eventLoss = state._identity_gate_loss + (hadOrgasm ? 2 : 0) + (conceived ? 4 : 0);
   delete state._identity_gate_loss;
   _identityPressure(state, 0.5 + eventLoss);
@@ -21913,7 +22002,7 @@ function _buildRequiredBlock(state, rs, isPriorityTurn) {
 // (validated against real chats — see engine/PREGNANCY_PACING_SPEC.md). When she's
 // pregnant it carries the authoritative gestation state so the model renders her
 // body rather than guessing or inventing.
-function _buildSceneJumpBlock(sj) {
+function _buildSceneJumpBlock(sj, state) {
   if (!sj) return null;
   var label = sj.label || 'some time';
   var L = [];
@@ -21954,7 +22043,9 @@ function _buildSceneJumpBlock(sj) {
   L.push('already has: describe it as simply hers, NOT as "new", "changed", "still settling", or');
   L.push('"growing".');
   L.push('');
-  if (sj.pregnant) {
+  if (sj.pregnant && state && _undiscovered(state)) {
+    L.push("Describe only changes that the character can observe.");
+  } else if (sj.pregnant) {
     var wk = Math.round(sj.gestation_weeks || 0);
     var desc = sj.stage === 'late' ? 'heavily pregnant, a large belly'
              : sj.stage === 'showing' ? 'visibly pregnant, a clear rounded belly'
@@ -22635,6 +22726,11 @@ function _lpIsMale(state, rs) {
 
 // Applied to both processTurn returns. TX turns only.
 function _localizeResult(res, state, rs) {
+  // v7.29.0 — lactation, one plain line in both modes (no stat block).
+  if (state && state._lactation && res) {
+    var _ln = res.name || state._chosen_name || state._card_name || 'The character';
+    res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: _ln + "'s breasts are full of milk and leak easily; touching them or nursing draws milk." }]);
+  }
   try {
     if (!_LOCAL_PROSE_MODE || (typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false) || !res || !state) return res;
     // v7.24.4 — the turn right after a transformation (first send or a swipe of it): say plainly that the

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.5",
+  "version": "7.27.6",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -7729,9 +7729,10 @@ function registerPillIntake(engine) {
     if (t.active_pill === c) { engine.setFlag('pill_already_active_same_color', { ttl:1 }); return; }
     const r = PILL_RULES[c]; if (!r) return;
     delete t._green_shape_genitals;
-    if (c === 'green' && engine.getFlagValue('pill_descriptor_body_modifier_present')) {
+    if ((c === 'green' || c === 'red') && engine.getFlagValue('pill_descriptor_body_modifier_present')) {
+      // v7.27.6 — red + a body word reshapes a male body the way green reshapes a female one.
       const prior = (PILL_RULES[t.active_pill] || {}).genitals || (t.form || {}).genitals;
-      t._green_shape_genitals = prior && prior !== 'natural' ? prior : 'vagina_only';
+      t._green_shape_genitals = prior && prior !== 'natural' ? prior : (c === 'red' ? 'penis_only' : 'vagina_only');
     }
     t.active_pill = c;
     if (!r.no_form_change) { t.form = { sex: r.form_sex, genitals: r.genitals }; engine.setFlag('pill_just_transformed', { ttl:1 }); }
@@ -8010,6 +8011,7 @@ function isPregnancyEligible(state) {
   if (g !== 'vagina_only') return false;
   if (state.pregnancy && state.pregnancy.confirmed) return false;
   if (state.flags && state.flags.pregnancy_confirmed) return false;
+  if (typeof _wombAbsent === 'function' && _wombAbsent(state)) return false;   // v7.27.6 — no womb until a pill restores it
   return true;
 }
 function pregnancyMode(state) {
@@ -11820,7 +11822,7 @@ function buildAnatomyOverride(state, cardSex, rs) {
 }
 
 function currentGenitals(state, cardSex, rs) {
-  if (state.active_pill === 'green' && state._green_shape_genitals) return state._green_shape_genitals;
+  if ((state.active_pill === 'green' || state.active_pill === 'red') && state._green_shape_genitals) return state._green_shape_genitals;
   const pill = state.active_pill;
   // pill_rules is authoritative — checked first, prevents stale model-written values
   if (pill && rs) {
@@ -11839,6 +11841,7 @@ function currentGenitals(state, cardSex, rs) {
 }
 
 function canGetPregnant(state, cardSex, rs) {
+  if (_wombAbsent(state)) return false;   // v7.27.6
   const genitals = currentGenitals(state, cardSex, rs);
   return genitals === 'vagina_only' || genitals === 'female';
 }
@@ -16461,6 +16464,53 @@ function _txbBuild(cardBody, raw, rb, build, state, cardSex, color) {
 }
 
 // Green preserves the physical track. Select its frame cue from BOTH body types.
+// v7.27.6 — red + a body word: male start type -> male finish type. No male-to-male frame rows exist,
+// so the cue is built from the two types' own authored build lines (body_modifiers.blue).
+function redBodyPath(cardBody, finish, bm) {
+  const types = ((bm || {}).blue || {}).modifiers || {};
+  const named = [cardBody.modifier, cardBody.build, ...(cardBody.build_keywords || [])].filter(Boolean).map(v => String(v).trim().toLowerCase());
+  let start;
+  for (const label of named) { start = label.split(/[^a-z]+/).find(w => Object.prototype.hasOwnProperty.call(types, w)); if (start) break; }
+  const to = (types[finish] || {}).build || finish;
+  const from = start ? ((types[start] || {}).build || start) : (named[0] || 'the current frame');
+  const cue = start === finish ? 'The build stays ' + finish + '. Describe only the measured changes.' : 'The frame goes from ' + from + ' to ' + to + '.';
+  return 'Male ' + (start || named[0] || 'unspecified build') + ' to male ' + finish + '. ' + cue
+    + ' Follow the starting measurements and rolled results for this character.';
+}
+
+// v7.27.6 — removed-organ healing (Cody 12/20: "this char had a histerectomy and the pill would reverse that as
+// it would 'heal' a body as it transforms them"). Read once from the card; restored by a pill that builds a body
+// with that organ: pink and green+body word restore womb, ovaries and breasts; purple restores breasts.
+var _ORGAN_RX = {
+  womb: /\b(?:hysterectom\w*|(?:uterus|womb) (?:was |had been )?removed|(?:no|without a?) (?:uterus|womb))\b/i,
+  ovaries: /\b(?:oophorectom\w*|ovaries (?:were |had been )?removed|(?:no|without) ovaries)\b/i,
+  breasts: /\b(?:top surgery|(?:double )?mastectom\w*)\b/i,
+};
+var _ORGAN_HEAL_BY_COLOR = { pink: ['womb', 'ovaries', 'breasts'], green: ['womb', 'ovaries', 'breasts'], purple: ['breasts'] };
+var _ORGAN_HEAL_TEXT = {
+  womb: 'The womb that surgery took is there again, whole and working, as if it had never been removed.',
+  ovaries: 'The ovaries that were removed are back, whole and working.',
+  breasts: 'Breasts grow back where surgery had flattened the chest, part of the new body, not a return of the old.',
+};
+function _organsRemoved(state) {
+  if (!state) return [];
+  if (!Array.isArray(state._organs_removed)) {
+    const txt = String(state._card_raw_text || '');
+    state._organs_removed = Object.keys(_ORGAN_RX).filter(k => _ORGAN_RX[k].test(txt));
+  }
+  return state._organs_removed;
+}
+function _organHealLines(state, color) {
+  const gone = _organsRemoved(state), can = _ORGAN_HEAL_BY_COLOR[color] || [];
+  const healed = gone.filter(o => can.includes(o));
+  if (!healed.length) return [];
+  state._organs_restored = Array.from(new Set((state._organs_restored || []).concat(healed)));
+  return healed.map(o => '  <heal organ="' + o + '">' + _ORGAN_HEAL_TEXT[o] + '</heal>');
+}
+function _wombAbsent(state) {
+  return !!state && _organsRemoved(state).includes('womb') && !(state._organs_restored || []).includes('womb');
+}
+
 function greenBodyPath(cardBody, finish, rs) {
   const labels = [cardBody.modifier, cardBody.build, ...(cardBody.build_keywords || [])];
   const named = labels.filter(Boolean).map(value => String(value).trim().toLowerCase());
@@ -16558,21 +16608,22 @@ function buildTransformationGuidance(pillDescriptor, cardBody, cardSex, rs, stat
   // Exception: bimbo or surrogate effect still gets a TX turn for its visual changes.
   // Surrogate is checked first so it wins when both are present (pregnancy is more specific).
   if (noChange) {
-    if (color === 'green' && modifier && state) {
+    if ((color === 'green' || color === 'red') && modifier && state) {
+      const _red = color === 'red';   // v7.27.6 — red: male start type -> male finish type (blue's male body types)
       if (modifier === 'slender') modifier = 'slim';
-      const entry = ((bm.pink || {}).modifiers || {})[modifier];
+      const entry = ((bm[_red ? 'blue' : 'pink'] || {}).modifiers || {})[modifier];
       if (entry) {
         const old = state.resolved_body || {};
-        const band = _sampleBandRange(entry.band || '');
+        const band = entry.band ? _sampleBandRange(entry.band) : 0;
         const rolled = { modifier, build: modifier, height: _sampleHeightRange(entry.height),
-          weight: _sampleWeightRange(entry.weight), hips: entry.hips, band,
-          bust: _sampleBustRange(entry.bust, band) };
+          weight: _sampleWeightRange(entry.weight), hips: entry.hips, band: band || undefined,
+          bust: entry.bust ? _sampleBustRange(entry.bust, band) : undefined };
         state.resolved_body = Object.assign({}, old, rolled);
         // Reuse the paired physical guides only for traits this dose actually changes.
         // Other axes in the cross-sex tables (voice, HRT, genitals) do not apply.
         const raw = state._card_raw_text || '';
         const start = _txbStart(cardBody, raw, cardSex);
-        const finish = _txbFinish(rolled, modifier, color);
+        const finish = _txbFinish(rolled, modifier, _red ? 'blue' : color);
         const before = { height: cardBody.height_str, weight: cardBody.weight,
           build: cardBody.build || (cardBody.build_keywords || [])[0], bust: cardBody.bust,
           hips: cardBody.hips || (start.hips !== 'unstated' ? start.hips : '') };
@@ -16589,16 +16640,17 @@ function buildTransformationGuidance(pillDescriptor, cardBody, cardSex, rs, stat
           } else if (['build', 'hips', 'bust'].includes(axis)) {
             const origin = axis === 'build' ? from : axis === 'hips' && cardBody.hips
               ? _txbLandWord(cardBody.hips, _TX_BODY.pairs.hips.start_rungs) : start[axis];
-            const cell = _TX_BODY.pairs[axis].cells[origin + ' -> ' + finish[axis]];
+            const cell = _red ? null : _TX_BODY.pairs[axis].cells[origin + ' -> ' + finish[axis]];   // paired cells are cross-sex/female; red uses the type's own build line
             if (cell && (axis !== 'bust' || from)) phrase = _pick(cell.phrases);
             if (!phrase && axis === 'build') phrase = entry.build;
           }
           lines.push('  <tx-body axis="' + axis + '"' + attr + '>' + _xmlAttr(phrase) + '</tx-body>');
         }
-        const guide = 'This is a female-to-female change of build. The existing sex, genital anatomy, and character identity carry through. '
+        const guide = (_red ? 'This is a male-to-male change of build. ' : 'This is a female-to-female change of build. ') + 'The existing sex, genital anatomy, and character identity carry through. '
           + 'Describe the physical differences from the starting body in the character’s own voice.'
           + (state.arousal != null && state.arousal < 10 ? ' The character is not turned on.' : '');
-        lines.push('<body-path-guide>' + _xmlAttr(greenBodyPath(cardBody, rolled.modifier, rs)) + '</body-path-guide>');
+        lines.push('<body-path-guide>' + _xmlAttr(_red ? redBodyPath(cardBody, rolled.modifier, bm) : greenBodyPath(cardBody, rolled.modifier, rs)) + '</body-path-guide>');
+        if (!_red) lines.push.apply(lines, _organHealLines(state, 'green'));
         lines.push('<shape-guide>' + guide + '</shape-guide>');
         return lines.join('\n');
       }
@@ -17399,7 +17451,7 @@ function buildTransformationGuidance(pillDescriptor, cardBody, cardSex, rs, stat
   if (!noChange) {
     try {
       _rebirthApply(state);
-      var _rbLines = _rebirthTxLines(state);
+      var _rbLines = _rebirthTxLines(state).concat(_organHealLines(state, color));   // v7.27.6
       for (var _rbi = 0; _rbi < _rbLines.length; _rbi++) lines.push(_rbLines[_rbi]);
     } catch (_rbErr) { console.log('[REBIRTH] skipped: ' + _rbErr); }
   }
@@ -18502,7 +18554,7 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
   var _txPillRule = _txColor ? ((rs.pill_rules || {})[_txColor] || {}) : {};
   var _txHasBimbo = _txCandidate && ((_txCandidate.effects || []).includes('bimbo') || (_txCandidate.effects || []).includes('pinup'));
   var _txHasSurrogate = _txCandidate && (_txCandidate.effects || []).includes('surrogate');
-  var _isTxTurn = !!(_txCandidate && (!_txPillRule.no_form_change || _txColor === 'green' && _txCandidate.body_modifier || _txHasBimbo || _txHasSurrogate));
+  var _isTxTurn = !!(_txCandidate && (!_txPillRule.no_form_change || (_txColor === 'green' || _txColor === 'red') && _txCandidate.body_modifier || _txHasBimbo || _txHasSurrogate));
 
   // ── Character body attributes ──
   var resolved = state.resolved_body;
@@ -19667,7 +19719,7 @@ function handleResponse({assistantText, userText, state, events, config}) {
       console.log('[BODY] No pill_taken event but BODY_RESULT tag found — parsing anyway');
     }
     // Try structured [BODY_RESULT: ...] tag first
-    const explicitGreenBody = state.active_pill === 'green' && state._green_shape_genitals && state.resolved_body?.modifier;
+    const explicitGreenBody = (state.active_pill === 'green' || state.active_pill === 'red') && state._green_shape_genitals && state.resolved_body?.modifier;
     let bodyResult = explicitGreenBody ? Object.assign({}, state.resolved_body) : parseBodyResultTag(assistantText || '', rs);
     if (bodyResult) {
       console.log('[BODY] parsed from tag:', JSON.stringify(bodyResult));
@@ -21451,7 +21503,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
       var _xrPillRule = (rs.pill_rules || {})[_xrPillColor] || {};
       var _xrPillFx = _xRebuildSystem.engine.getFlagValue('pill_descriptor_effects_present') || [];
       var _xrPillMod = _xRebuildSystem.engine.getFlagValue('pill_descriptor_body_modifier_present') || null;
-      var _xrTxNeeded = !_xrPillRule.no_form_change || (_xrPillColor === 'green' && _xrPillMod) ||
+      var _xrTxNeeded = !_xrPillRule.no_form_change || ((_xrPillColor === 'green' || _xrPillColor === 'red') && _xrPillMod) ||   // v7.27.6 — red + body word too
         (_xrPillFx && (_xrPillFx.indexOf('bimbo') >= 0 || _xrPillFx.indexOf('pinup') >= 0 || _xrPillFx.indexOf('surrogate') >= 0));
       if (_xrTxNeeded && !state._pill_descriptor_this_turn) {
         state._pill_descriptor_this_turn = {

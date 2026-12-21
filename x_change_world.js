@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.1",
+  "version": "7.29.2",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -19981,7 +19981,14 @@ function handleResponse({assistantText, userText, state, events, config, followU
   // ── Turn Log Compressor ─────────────────────────────────────────────
   // Compresses each turn into ~15-20 words for narrative memory.
   // Stored in state._turn_log, injected via buildStorySummary.
+  // v7.29.2 — a pregnancy test the character takes in her own reply: note the real result so a follow-up can show it
+  // in this same reply (Euryale otherwise invents one before the engine's result lands next turn; Grok 12/21).
+  var _knownBefore = state._pregnancy_discovery?.character === 'known', _negBefore = state._negative_test_turn;
   _observeDiscovery(state, assistantText, 'assistant');
+  if (!followUp) {
+    if (!_knownBefore && state._pregnancy_discovery?.character === 'known' && state._pregnancy_discovery.source === 'test') state._test_reveal = 'positive';
+    else if (state._negative_test_turn !== _negBefore && state._negative_test_turn != null) state._test_reveal = 'negative';
+  }
   _compressTurnLog(assistantText || '', userText || '', state, events || {});
 
   // Strip tags from visible text (both scene tracker and body result)
@@ -20005,6 +20012,7 @@ function handleResponse({assistantText, userText, state, events, config, followU
   }
   var _fu = null;
   if (!followUp && state._declared_intake && state._declared_intake !== state.active_pill) _fu = { reason: 'declared_intake', color: state._declared_intake };
+  else if (!followUp && state._test_reveal) _fu = { reason: 'pregnancy_test', result: state._test_reveal };
   else if (!followUp && state._drank_prepared) _fu = { reason: 'drank_prepared', drink: state._drank_prepared };
   return {
     ok: true,
@@ -21053,6 +21061,8 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   }
   const _sameUserMsg = (state._last_user_msg_hash != null && _luHash === state._last_user_msg_hash);
   // v7.28.0 — a follow-up continues the SAME turn: no regen shortcut, no turn advance (below).
+  // v7.29.2 — the test-result line rides only the follow-up it was meant for.
+  if (followUp) state._followup_active = true; else { delete state._followup_active; delete state._test_reveal; }
   const isRegen = !followUp && (_sameUserMsg && state._last_chat_msg_count != null && chatMsgCount <= state._last_chat_msg_count);
 
   console.log('[XCW] Regen check: userPersonaCount=' + chatMsgCount + ' stored=' + (state._last_chat_msg_count ?? 'null') + ' sameMsg=' + _sameUserMsg + ' isRegen=' + isRegen);
@@ -21782,6 +21792,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   // Older saves already narrated confirmed pregnancy to the character.
   else if (!state._pregnancy_discovery) state._pregnancy_discovery = {character:'known', source:'legacy'};
   if (!followUp) _observeDiscovery(state, lastUserMsg, 'user');
+  state._last_user_text_for_test = followUp ? '' : lastUserMsg;   // v7.29.2 — handed-test guard reads it
   const eventLoss = state._identity_gate_loss + (hadOrgasm ? 2 : 0) + (conceived ? 4 : 0);
   delete state._identity_gate_loss;
   _identityPressure(state, 0.5 + eventLoss);
@@ -22728,6 +22739,14 @@ function _lpIsMale(state, rs) {
 
 // Applied to both processTurn returns. TX turns only.
 function _localizeResult(res, state, rs) {
+  // v7.29.2 — pregnancy test: the follow-up shows the real result; a test the player hands over stays unread until taken.
+  if (state && res && state._followup_active && state._test_reveal) {
+    var _tn = res.name || state._chosen_name || state._card_name || 'The character';
+    res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: 'The pregnancy test ' + _tn + ' just took now shows its result: ' + state._test_reveal + '. Show ' + _tn + ' reading it and reacting.' }]);
+    delete state._test_reveal;
+  } else if (state && res && !state._followup_active && /\b(?:hand|hands|handed|give|gives|gave|pass|passes|passed|offer|offers|offered|toss|tosses|slide|slides)\b[^.!?\n]{0,60}\bpregnancy test\b/i.test(String(state._last_user_text_for_test || ''))) {
+    res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: 'If the pregnancy test is taken in this reply, do not say what it shows; the result comes after.' }]);
+  }
   // v7.29.0 — lactation, one plain line in both modes (no stat block).
   if (state && state._lactation && res) {
     var _ln = res.name || state._chosen_name || state._card_name || 'The character';

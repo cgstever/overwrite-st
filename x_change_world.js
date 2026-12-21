@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.3",
+  "version": "7.29.4",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -20142,8 +20142,16 @@ function _drinkConsumed(text, drinks, name, assistant) {
   const hold = new RegExp('\\bI\\s+(?:accept|take|lift|pick up)\\s+(' + _drinkName + ')', 'ig');
   const sip = /\b(?:I|and)\s+(?:(?:take|took)\s+|(?:say|reply|murmur|smile|nod)(?:\s+\w+ly)?\s*,\s*taking\s+)a\s+(?:(?:thoughtful|small|slow|quick|tentative|careful|cautious|tiny|little|long|deliberate|big|deep|hesitant|grateful|polite|first)(?:\s*,\s*|\s+and\s+|\s+)){0,2}sip(?=\s*(?:$|,|\b(?:while|as)\b))/i;
   const beverage = new RegExp('\\b(?:' + _drinkKinds + '|' + _drinkVessel + ')\\b', 'ig');
+  // "a glass laced with a pill" saves the vessel; the reply then names what is in it ("I sip the cool water").
+  const vessel = kinds.length === 1 && new RegExp('^(?:' + _drinkVessel + ')$').test(kinds[0]) ? kinds[0] : null;
+  let vesselHeld = false;
   for (const clause of narration.split(/[.!?;\n]/)) {
     if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
+    if (assistant && vessel) {
+      const vh = new RegExp('\\bI\\s+(?:accept|take|lift|pick up|hold)\\s+(?:(?:the|a|your|this|that)\\s+)?' + vessel + '\\b', 'i').exec(clause);
+      if (vh) vesselHeld = true;
+      if (/\b(?:set|put|hand|pass|give|leave|return|drop)(?:s)?\s+(?:it|the|my|this|that)\b/i.test(vh ? clause.slice(vh.index + vh[0].length) : clause)) vesselHeld = false;
+    }
     if (assistant && kinds.length === 1) {
       const pos = clause.search(sip);
       const before = pos < 0 ? clause : clause.slice(0, pos);
@@ -20170,6 +20178,8 @@ function _drinkConsumed(text, drinks, name, assistant) {
     if (!m) continue;
     const object = m[1].toLowerCase();
     if (drinks[object]) return object;
+    if (vessel && new RegExp('^(?:' + _drinkKinds + ')$').test(object) && object !== 'drink' &&
+        (new RegExp('\\b' + vessel + '\\b', 'i').test(clause) || vesselHeld)) return vessel;
     if (/^(?:it|liquid|glass|cup|bottle|mug|drink)$/.test(object) && kinds.length === 1) {
       const named = clause.match(new RegExp('\\b(?:' + _drinkKinds + ')\\b', 'ig')) || [];
       if (!named.some(n => !/^(?:liquid|drink)$/i.test(n) && n.toLowerCase() !== kinds[0])) return kinds[0];

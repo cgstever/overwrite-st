@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.4",
+  "version": "7.29.5",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -20114,7 +20114,12 @@ function _drinkPreparation(text, pending) {
     if (!pending) return null;
     dose = pending;
   }
-  const kind = carrier.toLowerCase().split(/\s+/).pop();
+  let kind = carrier.toLowerCase().split(/\s+/).pop();
+  // "a glass laced with a pill ... got you some water": file it as the water, so the reply's "sip of water" matches.
+  if (new RegExp('^(?:' + _drinkVessel + ')$').test(kind)) {
+    const said = (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).match(new RegExp('\\b(' + _drinkKinds + ')\\b', 'i'));
+    if (said && !/^(?:drink|liquid)$/i.test(said[1])) kind = said[1].toLowerCase();
+  }
   let visible = text.slice(0, m.index) + (direct || _drinkLaced.test(text) ? 'prepare ' : '') + carrier + text.slice(m.index + m[0].length);
   // Private parenthetical from the real offer. Keep the spoken dialogue after it.
   visible = visible.replace(/,?\s*(?:[\w'-]+\s+){1,3}(?:won['’]?t|doesn['’]?t|will not|does not)\s+know\b[^*“”.!?"\n]*\b(?:pill|dose|water|drink)\b/ig, '');
@@ -20142,15 +20147,32 @@ function _drinkConsumed(text, drinks, name, assistant) {
   const hold = new RegExp('\\bI\\s+(?:accept|take|lift|pick up)\\s+(' + _drinkName + ')', 'ig');
   const sip = /\b(?:I|and)\s+(?:(?:take|took)\s+|(?:say|reply|murmur|smile|nod)(?:\s+\w+ly)?\s*,\s*taking\s+)a\s+(?:(?:thoughtful|small|slow|quick|tentative|careful|cautious|tiny|little|long|deliberate|big|deep|hesitant|grateful|polite|first)(?:\s*,\s*|\s+and\s+|\s+)){0,2}sip(?=\s*(?:$|,|\b(?:while|as)\b))/i;
   const beverage = new RegExp('\\b(?:' + _drinkKinds + '|' + _drinkVessel + ')\\b', 'ig');
-  // "a glass laced with a pill" saves the vessel; the reply then names what is in it ("I sip the cool water").
-  const vessel = kinds.length === 1 && new RegExp('^(?:' + _drinkVessel + ')$').test(kinds[0]) ? kinds[0] : null;
-  let vesselHeld = false;
+  // One spiked drink: "I take the glass ... as I sip the cool water", "... looking down to sip the water",
+  // "I murmur, taking a slow sip of water", then "the empty glass". Older saves keep a bare vessel as the kind.
+  const vesselRe = new RegExp('^(?:' + _drinkVessel + ')$');
+  const single = assistant && kinds.length === 1 ? kinds[0] : null;
+  const vessel = single && vesselRe.test(single) ? single : null;
+  const fits = o => o === 'it' || o === single || (!!vessel && o !== 'drink');
+  let vesselHeld = false, sawVessel = false;
   for (const clause of narration.split(/[.!?;\n]/)) {
     if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
-    if (assistant && vessel) {
-      const vh = new RegExp('\\bI\\s+(?:accept|take|lift|pick up|hold)\\s+(?:(?:the|a|your|this|that)\\s+)?' + vessel + '\\b', 'i').exec(clause);
+    if (single) {
+      const vh = new RegExp('\\bI\\s+(?:accept|take|lift|pick up|hold|grab)\\s+(?:(?:the|a|your|this|that|offered)\\s+)*(?:' + _drinkVessel + ')\\b', 'i').exec(clause);
       if (vh) vesselHeld = true;
+      const namesVessel = new RegExp('\\b(?:' + _drinkVessel + ')\\b', 'i').test(clause);
+      // Setting down "the empty glass" they were holding means it was drunk.
+      if (vesselHeld && new RegExp('\\b(?:empty|emptied|drained)\\s+(?:' + _drinkVessel + ')\\b', 'i').test(clause)) return single;
+      const ger = new RegExp('\\b(?:(?:to|and|then|before|after)\\s+(?:sip|drink|gulp|down|finish)|sipping|drinking|gulping|downing|taking\\s+a\\s+(?:[\\w-]+[\\s,]+){0,2}?(?:sip|drink|gulp|swallow)\\s+(?:of|from))\\s+(?:from\\s+)?((?:(?:the|some|a|my|his|her|their|your|cool|cold|fresh|icy|chilled|offered)\\s+)*)(' + _drinkKinds + '|it)\\b', 'i').exec(clause);
+      if (ger && !/\b(?:my|his|her|their)\s/i.test(ger[1]) && fits(ger[2].toLowerCase()) && (vesselHeld || namesVessel || sawVessel || ger[2].toLowerCase() === single)) {
+        const lead = clause.slice(0, ger.index);
+        // Completed, by the speaker: not planned ("about to sip"), not someone else ("I watch you sipping").
+        if (/\bI\b/.test(lead) &&
+            !/\b(?:about|going|ready|plan(?:s|ning)?|want(?:s|ing)?|tr(?:y|ies|ying)|start(?:s|ing)?|need(?:s)?|offer(?:s|ing)?)\s*$/i.test(lead) &&
+            !/\b(?:watch(?:es|ing)?|see|seeing|as)\s+(?:you|him|her|them)\b/i.test(lead) &&
+            !/\b(?:you|he|she|they)\s*,?\s*$/i.test(lead)) return single;
+      }
       if (/\b(?:set|put|hand|pass|give|leave|return|drop)(?:s)?\s+(?:it|the|my|this|that)\b/i.test(vh ? clause.slice(vh.index + vh[0].length) : clause)) vesselHeld = false;
+      if (namesVessel) sawVessel = true;
     }
     if (assistant && kinds.length === 1) {
       const pos = clause.search(sip);
@@ -20159,11 +20181,11 @@ function _drinkConsumed(text, drinks, name, assistant) {
       const pickup = hold.exec(before);
       if (pickup) {
         const labels = pickup[1].toLowerCase().match(beverage) || [];
-        held = labels.includes(kinds[0]) ? labels : null;
+        held = labels.includes(kinds[0]) || (labels.length && labels.every(l => vesselRe.test(l))) ? labels : null;
       }
       // Once another drink enters the scene or the glass leaves their hand,
       // the omitted object is ambiguous. Require an explicit drink again.
-      if (held && ((clause.toLowerCase().match(beverage) || []).some(n => !held.includes(n)) ||
+      if (held && ((clause.toLowerCase().match(beverage) || []).some(n => !held.includes(n) && n !== kinds[0] && !vessel) ||
           /\b(?:set|put|hand|pass|give|leave|return|drop)(?:s)?\s+(?:it|the|my|this|that)\b/i.test(before.slice(pickup ? pickup.index + pickup[0].length : 0)))) held = null;
       if (held && pos >= 0) return kinds[0];
     }
@@ -20178,7 +20200,7 @@ function _drinkConsumed(text, drinks, name, assistant) {
     if (!m) continue;
     const object = m[1].toLowerCase();
     if (drinks[object]) return object;
-    if (vessel && new RegExp('^(?:' + _drinkKinds + ')$').test(object) && object !== 'drink' &&
+    if (vessel && new RegExp('^(?:' + _drinkKinds + ')$').test(object) && fits(object) && !/\b(?:my|his|her|their)\s/i.test(m[0]) &&
         (new RegExp('\\b' + vessel + '\\b', 'i').test(clause) || vesselHeld)) return vessel;
     if (/^(?:it|liquid|glass|cup|bottle|mug|drink)$/.test(object) && kinds.length === 1) {
       const named = clause.match(new RegExp('\\b(?:' + _drinkKinds + ')\\b', 'ig')) || [];

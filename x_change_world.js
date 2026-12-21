@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.6",
+  "version": "7.27.7",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -21379,6 +21379,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   if (Object.keys(drinks).length) state._prepared_drinks = drinks;
   else delete state._prepared_drinks;
   const privateIntake = consumedDose ? name + ' swallows the ' + consumedDose + ' (covert: spiked).' : null;
+  let _pillIntake = privateIntake;   // v7.27.7 — pill-only detection text (covert drink, declared intake)
   if (preparation || consumedDose || Object.keys(drinks).length) {
     // Both detectors read this private window; the synthetic intake never goes into chat history.
     _detectWindow = recentForIntake.slice();
@@ -21392,16 +21393,14 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
     if (_dc === state.active_pill) { console.log('[XCW] Declared intake ignored — ' + _dc + ' already active'); }
     else {
     const _line = '*' + name + ' swallows the ' + _dc + ' pill.*';
-    _detectWindow = recentForIntake.slice();
-    let _li = -1;
-    for (let k = _detectWindow.length - 1; k >= 0; k--) if (_detectWindow[k].role === 'user') { _li = k; break; }
-    if (_li >= 0) _detectWindow[_li] = Object.assign({}, _detectWindow[_li], { content: (_detectWindow[_li].content || '') + '\n' + _line });
-    else _detectWindow.push({ role: 'user', content: _line });
+    // v7.27.7 — the made-up intake line rides the pill channel (like a spiked drink), not the user's
+    // message: appended there it broke whole-message markers ("a week later" lost its time skip).
+    _pillIntake = _pillIntake ? _pillIntake + '\n' + _line : _line;
     console.log('[XCW] Declared intake injected for detection: ' + _line);
     }
   }
   const events = detectEvents(_detectWindow, state, sex, rs, false, personaState,
-    privateIntake ? [{ role: 'user', content: privateIntake }] : null);
+    _pillIntake ? [{ role: 'user', content: _pillIntake }] : null);
 
   if (events.pill_taken) {
     console.log('[XCW] PILL TAKEN: color=' + events.pill_taken + ' → _pill_descriptor_this_turn will be set');
@@ -21427,7 +21426,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
       _xrLastUser ? _xrLastUser.content : '',
       _xrLastAsst ? _xrLastAsst.content : '',
       _xrPreSnapshot,
-      privateIntake, events._pregnancyRoll, chatId
+      _pillIntake, events._pregnancyRoll, chatId
     );
     delete events._pregnancyRoll;
     // v7.7.2 — antidote also clears legacy pending-pill markers (these aren't in
@@ -22472,17 +22471,21 @@ function _lpTxProse(tx, name, male) {
     body[m[1]] = [_lpAttrs(m[2]), m[3].split('|').map(function (f) { return _lpUnesc(f.trim()); }).filter(Boolean)];
     order.push(m[1]);
   }
-  var used = {}, beats = [], beatAxes = [];
+  var used = {}, beats = [], beatAxes = [], _chestPut = false, _genPut = false;
   _LP_BEATS.forEach(function (b) {
     var s = [], a = [];
     b[1].forEach(function (ax) { if (body[ax]) { s.push(_lpSentence(ax, body[ax][0], body[ax][1], P)); used[ax] = 1; a.push(ax); } });
-    if (b[0] === 'first' && s.length && _lpTag(tx, 'chest-color')) s.push(_lpTag(tx, 'chest-color'));
-    if (b[0] === 'last' && s.length && _lpTag(tx, 'genital-color')) s.push(_lpTag(tx, 'genital-color'));
+    if (b[0] === 'first' && s.length && _lpTag(tx, 'chest-color')) { s.push(_lpTag(tx, 'chest-color')); _chestPut = true; }
+    if (b[0] === 'last' && s.length && _lpTag(tx, 'genital-color')) { s.push(_lpTag(tx, 'genital-color')); _genPut = true; }
     if (s.length) { beats.push(s); beatAxes.push(a); }
   });
   var restAx = order.filter(function (ax) { return !used[ax]; });
   var rest = restAx.map(function (ax) { return _lpSentence(ax, body[ax][0], body[ax][1], P); });
   if (rest.length) { var at = body.genitals ? beats.length - 1 : beats.length; beats.splice(at, 0, rest); beatAxes.splice(at, 0, restAx); }
+  // v7.27.7 — the authored chest/genital colour lines ride their beat; when that beat is missing (a card
+  // with no numeric size builds no genital axis) they joined nothing and were lost in local mode.
+  if (!_chestPut && _lpTag(tx, 'chest-color')) { if (beats.length) beats[0].push(_lpTag(tx, 'chest-color')); else { beats.push([_lpTag(tx, 'chest-color')]); beatAxes.push([]); } }
+  if (!_genPut && _lpTag(tx, 'genital-color')) { if (beats.length) beats[beats.length - 1].push(_lpTag(tx, 'genital-color')); else { beats.push([_lpTag(tx, 'genital-color')]); beatAxes.push([]); } }
   // Anything else the block carries (rebirth, purple, antidote, user-transformation, ...): keep its
   // words, drop its markup and stat keys, so nothing the engine decided is lost.
   var shapeGuide = _lpTag(tx, 'shape-guide');
@@ -22662,6 +22665,10 @@ function _localizeResult(res, state, rs) {
     res.inject.push({ text: prose.text, position: 'after_last_user' });
     res.systemPrompt = _lpPlainSystem(res.systemPrompt);
     if (res.personaBlock) res.personaBlock = _lpPlainSystem(res.personaBlock);
+    // v7.27.7 — a time skip on the same turn rides along as plain text after the change (tagged mode
+    // appends it to the TX directive; dropping the whole directive lost it in local mode).
+    var _sj = String(res.priorityDirective || '').match(/<scene-jump\b[^>]*>([\s\S]*?)<\/scene-jump>/);
+    if (_sj) res.inject.push({ text: 'After the change, time passes. ' + _sj[1].replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(), position: 'after_last_user' });
     res.priorityDirective = null;
     state._local_prose_tx = { beats: prose.beats };
     res.generationPlan = Object.assign({ single: prose.text }, prose.plan);

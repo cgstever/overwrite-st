@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.2",
+  "version": "7.29.3",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -20135,8 +20135,30 @@ function _drinkConsumed(text, drinks, name, assistant) {
   const kinds = Object.keys(drinks);
   // A character quoting someone who says "I drink the water" isn't drinking it.
   const narration = String(text || '').replace(/“[^”]*”|"[^"]*"/g, ' ');
+  // A reply may establish the glass in one sentence and narrate a sip in the
+  // next. Keep that reference local to this reply and require the speaker to
+  // own both actions; "I watch her taking a sip" is a different drinker.
+  let held = null;
+  const hold = new RegExp('\\bI\\s+(?:accept|take|lift|pick up)\\s+(' + _drinkName + ')', 'ig');
+  const sip = /\b(?:I|and)\s+(?:(?:take|took)\s+|(?:say|reply|murmur|smile|nod)(?:\s+\w+ly)?\s*,\s*taking\s+)a\s+(?:(?:thoughtful|small|slow|quick|tentative|careful|cautious|tiny|little|long|deliberate|big|deep|hesitant|grateful|polite|first)(?:\s*,\s*|\s+and\s+|\s+)){0,2}sip(?=\s*(?:$|,|\b(?:while|as)\b))/i;
+  const beverage = new RegExp('\\b(?:' + _drinkKinds + '|' + _drinkVessel + ')\\b', 'ig');
   for (const clause of narration.split(/[.!?;\n]/)) {
     if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
+    if (assistant && kinds.length === 1) {
+      const pos = clause.search(sip);
+      const before = pos < 0 ? clause : clause.slice(0, pos);
+      hold.lastIndex = 0;
+      const pickup = hold.exec(before);
+      if (pickup) {
+        const labels = pickup[1].toLowerCase().match(beverage) || [];
+        held = labels.includes(kinds[0]) ? labels : null;
+      }
+      // Once another drink enters the scene or the glass leaves their hand,
+      // the omitted object is ambiguous. Require an explicit drink again.
+      if (held && ((clause.toLowerCase().match(beverage) || []).some(n => !held.includes(n)) ||
+          /\b(?:set|put|hand|pass|give|leave|return|drop)(?:s)?\s+(?:it|the|my|this|that)\b/i.test(before.slice(pickup ? pickup.index + pickup[0].length : 0)))) held = null;
+      if (held && pos >= 0) return kinds[0];
+    }
     action.lastIndex = 0;
     let m = action.exec(clause);
     if (!m && takeAndDrink) {

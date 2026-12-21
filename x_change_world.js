@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.0",
+  "version": "7.29.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -7585,14 +7585,16 @@ function detectBirth(text, engine) {
 // whole (trimmed) message — the ^…$ anchors keep false positives near zero. morning/evening/night
 // map to a 1-day skip (mainly to fire the scene-jump on "the next morning"). Quantity words are
 // converted via TIME_SKIP_WORDS below.
-const TIME_SKIP_RE = /^[\s*\[\(]*(?:the\s+|after\s+)?(a few|a couple(?:\s+of)?|few|couple(?:\s+of)?|several|next|\d{1,3}|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(morning|evening|night|day|week|month|year)s?\s*(?:later|after|ahead|forward|on|pass(?:es|ed)?|go(?:es)?\s+by)?[\s*\].)]*$/i;
-const TIME_SKIP_WORDS = { 'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'next': 1, 'few': 3, 'a few': 3, 'couple': 2, 'a couple': 2, 'several': 4 };
+const TIME_SKIP_RE = /^[\s*\[\(]*(?:the\s+|after\s+)?(a few|a couple(?:\s+of)?|few|couple(?:\s+of)?|several|next|\d{1,3}|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[-\s](?:one|two|three|four|five|six|seven|eight|nine))?|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(morning|evening|night|day|week|month|year)s?\s*(?:later|after|ahead|forward|on|pass(?:es|ed)?|go(?:es)?\s+by)?[\s*\].)]*$/i;
+const TIME_SKIP_WORDS = { 'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90, 'next': 1, 'few': 3, 'a few': 3, 'couple': 2, 'a couple': 2, 'several': 4 };
 function detectTimeSkip(text, engine) {
   if (!text || typeof text !== 'string') return false;
   var m = text.trim().match(TIME_SKIP_RE);
   if (!m) return false;
   var q = m[1].toLowerCase().replace(/\s+of$/, '').replace(/\s+/g, ' ').trim();
   var n = /^\d+$/.test(q) ? parseInt(q, 10) : (TIME_SKIP_WORDS[q] || 0);
+  // v7.29.1 — spelled tens + units ('twenty-eight', 'twenty eight'); words stopped at twelve before.
+  if (!n) { var _cp = q.split(/[-\s]+/); if (_cp.length === 2 && TIME_SKIP_WORDS[_cp[0]] >= 20) n = TIME_SKIP_WORDS[_cp[0]] + (TIME_SKIP_WORDS[_cp[1]] || 0); }
   if (!n || n < 1) return false;
   var rawUnit = m[2].toLowerCase();
   var partOfDay = (rawUnit === 'morning' || rawUnit === 'evening' || rawUnit === 'night');

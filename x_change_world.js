@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.28.0",
+  "version": "7.28.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -8672,7 +8672,7 @@ const REBUILD_OWNED_FLAGS = [
   'statgen_done',
 ];
 
-function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillInput, pregnancyRoll, chatId) {
+function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillInput, pregnancyRoll, chatId, noTimeSkip) {
   // v7.7.0 — authoritative mode. If preSnapshot provided, evaluate from that
   // pre-legacy state so rebuild's outputs aren't compounded with legacy's.
   // After eval, copy rebuild-owned fields back to realState — rebuild wins.
@@ -8764,7 +8764,7 @@ function runTurn(realState, lastUserText, lastAssistantText, preSnapshot, pillIn
   detectSexEngagement(text, engine);
   // v7.9.0 — vague stage-text detection removed (it drove a meaningful state off
   // fuzzy prose). Stages now advance off the explicit time-skip marker + clock.
-  detectTimeSkip(text, engine);
+  if (!noTimeSkip) detectTimeSkip(text, engine);   // v7.28.1 — blocked right after a pill take
   if (pregnancyRoll) shadow._turnPregnancyRoll = pregnancyRoll;
   // v7.10.0 — detectBirth unwired: birth fires only when the gestation clock reaches the
   // rolled due-week (auto-birth at term). detectBirth/BIRTH_PATTERNS retained but dead.
@@ -8942,6 +8942,7 @@ return {
   Session: climaxRefs.Session,
   Pregnancy: pregRefs.Pregnancy,
   refusesAntidoteOffer: _refusesAntidoteOffer,
+  isTimeSkipText: function (t) { return !!(t && typeof t === 'string' && TIME_SKIP_RE.test(t.trim())); },
   antidoteIntakeText: _antidoteIntakeText,
   runTurn: runTurn,
   PILL_RULES: PILL_RULES,
@@ -21423,6 +21424,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   else delete state._prepared_drinks;
   const privateIntake = consumedDose ? name + ' swallows the ' + consumedDose + ' (covert: spiked).' : null;
   let _pillIntake = privateIntake;   // v7.27.7 — pill-only detection text (covert drink, declared intake)
+  let _deferredTake = !!(receipt && countedAtIngest && !followUp);   // v7.28.1 — a drink drunk in the last reply
   if (preparation || consumedDose || Object.keys(drinks).length) {
     // Both detectors read this private window; the synthetic intake never goes into chat history.
     _detectWindow = recentForIntake.slice();
@@ -21439,11 +21441,21 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
     // v7.27.7 — the made-up intake line rides the pill channel (like a spiked drink), not the user's
     // message: appended there it broke whole-message markers ("a week later" lost its time skip).
     _pillIntake = _pillIntake ? _pillIntake + '\n' + _line : _line;
+    if (!followUp) _deferredTake = true;   // taken in the last reply, resolved now
     console.log('[XCW] Declared intake injected for detection: ' + _line);
     }
   }
   const events = detectEvents(_detectWindow, state, sex, rs, false, personaState,
     _pillIntake ? [{ role: 'user', content: _pillIntake }] : null);
+  // v7.28.1 — TIME JUMPS (Cody 12/21: "Time jump only i can trigger and never after a pill take"). Only the
+  // player's own message can start one, and not on the turn a pill is taken or the player's next turn. A
+  // blocked marker is dropped, not saved for later, and the model is told no time passes.
+  if (events.pill_taken || events.persona_pill_taken) state._pill_take_turn = (_deferredTake && !events.persona_pill_taken) ? state.turn - 1 : state.turn;
+  // A save from before 7.28.1 has no take turn yet: a transformation finished last turn stands in for it.
+  const _takeTurn = state._pill_take_turn != null ? state._pill_take_turn
+    : (state._tx_finished_at_turn != null && state._tx_finished_at_turn >= state.turn - 1 ? state._tx_finished_at_turn : null);
+  const _skipBlocked = !!followUp || (_takeTurn != null && (_takeTurn === state.turn || _takeTurn === state.turn - 1));
+  if (_skipBlocked && !followUp && _xRebuildSystem.isTimeSkipText(lastUserMsg)) state._time_skip_blocked_this_turn = true;
 
   if (events.pill_taken) {
     console.log('[XCW] PILL TAKEN: color=' + events.pill_taken + ' → _pill_descriptor_this_turn will be set');
@@ -21469,7 +21481,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
       _xrLastUser ? _xrLastUser.content : '',
       _xrLastAsst ? _xrLastAsst.content : '',
       _xrPreSnapshot,
-      _pillIntake, events._pregnancyRoll, chatId
+      _pillIntake, events._pregnancyRoll, chatId, _skipBlocked
     );
     delete events._pregnancyRoll;
     // v7.7.2 — antidote also clears legacy pending-pill markers (these aren't in
@@ -22619,6 +22631,11 @@ function _lpIsMale(state, rs) {
 
 // Applied to both processTurn returns. TX turns only.
 function _localizeResult(res, state, rs) {
+  // v7.28.1 — a time marker the player typed right after a pill take does not happen: say so in both modes.
+  if (state && state._time_skip_blocked_this_turn && res) {
+    res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: 'No time passes: the story stays in this exact moment. Do not skip ahead or open a new scene later on.' }]);
+    delete state._time_skip_blocked_this_turn;
+  }
   try {
     if (!_LOCAL_PROSE_MODE || (typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false) || !res || !state) return res;
     // v7.24.4 — the turn right after a transformation (first send or a swipe of it): say plainly that the

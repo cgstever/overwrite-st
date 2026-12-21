@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.27.7",
+  "version": "7.28.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -19640,7 +19640,27 @@ function _compressTurnLog(assistantText, userText, state, events) {
 // MAIN ENTRY POINTS
 // ──────────────────────────────────────────────────────────────────────────────
 
-function handleResponse({assistantText, userText, state, events, config}) {
+// v7.28.0 — does the character's own prose swallow the offered pill? Narrow on purpose (Cody found regexing
+// model prose unreliable): actor I/name, at most one known adverb, a swallow verb, the pill or "it" directly
+// after it, and no refusal, negation, hedge or future in the sentence.
+function _proseSwallowsPill(text, name) {
+  var nm = name ? String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+  // "I" takes the first-person verb, the name the third-person one ("I watch Sam swallow it" is not Sam's intake).
+  var actor = '(?:I\\s+' + '{ADV}(?:swallow|swallowed|gulp|gulped|down|downed|pop|popped)' + (nm ? '|' + nm + '\\s+{ADV}(?:swallows|swallowed|gulps|gulped|downs|downed|pops|popped)' : '') + ')';
+  var adv = '(?:(?:quickly|finally|slowly|just|then|carefully|obediently|eagerly|simply|calmly)\\s+)?';
+  actor = actor.split('{ADV}').join(adv);
+  var obj = '(?:it|the\\s+(?:[a-z-]+\\s+){0,4}?(?:pill|capsule|tablet|dose))';
+  var swallow = new RegExp('\\b' + actor + '\\s+' + obj + '\\b', 'i');
+  var pop = new RegExp('\\b' + actor + '\\s+' + obj + '\\s+(?:in|into|onto|on)\\s+my\\s+(?:mouth|tongue)\\b', 'i');
+  return String(text || '').split(/[.!?\n;]/).some(function (line) {
+    var m = swallow.exec(line);
+    if (m && /\bpop/i.test(m[0]) && !pop.test(line)) m = null;   // "pop" counts only into the mouth
+    if (!m && !pop.test(line)) return false;
+    return !/\b(?:not|never|no|refus\w*|won['’]?t|don['’]?t|didn['’]?t|can['’]?t|almost|nearly|pretend\w*|would|could|should|might|if|about to|going to|gonna|will|['’]ll|later|tomorrow|soon|want(?:s|ed)? to|try(?:ing)? to|instead)\b/i.test(line);
+  });
+}
+
+function handleResponse({assistantText, userText, state, events, config, followUp}) {
   // Python lines 15454-15496: Parse scene tracker, apply clothing arousal, body scan
   console.log('[XCW] handleResponse called, text length:', (assistantText || '').length);
   const rs = config;
@@ -19878,10 +19898,29 @@ function handleResponse({assistantText, userText, state, events, config}) {
   let cleaned = stripSceneTracker(assistantText || '', rs);
   cleaned = stripBodyResultTag(cleaned, rs);
 
+  // v7.28.0 — CHARACTER-MESSAGE TRIGGERS (Cody 12/21: "a way for the triggers to work from the char messages
+  // ... maybe like an auto continue"). A pill the character reports taking in this reply asks the extension for
+  // one continuation of the same reply: it calls processTurn({followUp: true}) and narrates the result now.
+  // A follow-up's own reply never asks again (one per user turn). If the extension does not follow up, the
+  // saved declaration still resolves on the next user turn as before.
+  // Without the scene form (no_form profiles, e.g. Euryale) the character's own prose is read, narrowly: a pill
+  // must be pending (offered), the actor is "I" or the character's name, the verb is a real swallow, the object
+  // is the pill or "it", and the sentence carries no refusal, negation or hedge.
+  if (!followUp && !state._declared_intake) {
+    var _pend = (state._xr_pending_pill && state._xr_pending_pill.color) || (typeof state._pending_pill === 'string' ? state._pending_pill : null);
+    if (_pend && _pend !== state.active_pill && _proseSwallowsPill(String(assistantText || '').split(/<scene_state\b|\[SCENE_STATE\]/i)[0], state._chosen_name || state._card_name)) {
+      state._declared_intake = _pend;
+      console.log('[XCW] Declared intake (prose): ' + _pend);
+    }
+  }
+  var _fu = null;
+  if (!followUp && state._declared_intake && state._declared_intake !== state.active_pill) _fu = { reason: 'declared_intake', color: state._declared_intake };
+  else if (!followUp && state._drank_prepared) _fu = { reason: 'drank_prepared', drink: state._drank_prepared };
   return {
     ok: true,
     state: state,
     cleanedText: cleaned !== assistantText ? cleaned : undefined,
+    followUp: _fu,
   };
 }
 
@@ -20812,7 +20851,7 @@ function _buildMessageReplacements(state, cardExtensions, cardExampleDialogue) {
   }
 }
 
-function processTurn({systemText, messages, state, personaState, config, chatId, charNameHint, personaName, personaDescription, cardPersonality, cardDescription, cardScenario, cardTags, cardExtensions, cardExampleDialogue, locationOverride, scenarioOverride}) {
+function processTurn({systemText, messages, state, personaState, config, chatId, followUp, charNameHint, personaName, personaDescription, cardPersonality, cardDescription, cardScenario, cardTags, cardExtensions, cardExampleDialogue, locationOverride, scenarioOverride}) {
   // THE MAIN FUNCTION — Port of Python lines 15499-15707 exactly
   personaState = personaState || {};  // guard against undefined
   // v7.7.6 — stamp engine version into state so off-device debug pulls can show it
@@ -20916,12 +20955,13 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
     _luHash = ((_luHash << 5) - _luHash + lastUserMsg.charCodeAt(_luI)) | 0;
   }
   const _sameUserMsg = (state._last_user_msg_hash != null && _luHash === state._last_user_msg_hash);
-  const isRegen = (_sameUserMsg && state._last_chat_msg_count != null && chatMsgCount <= state._last_chat_msg_count);
+  // v7.28.0 — a follow-up continues the SAME turn: no regen shortcut, no turn advance (below).
+  const isRegen = !followUp && (_sameUserMsg && state._last_chat_msg_count != null && chatMsgCount <= state._last_chat_msg_count);
 
   console.log('[XCW] Regen check: userPersonaCount=' + chatMsgCount + ' stored=' + (state._last_chat_msg_count ?? 'null') + ' sameMsg=' + _sameUserMsg + ' isRegen=' + isRegen);
 
   if (!isRegen) {
-    state.turn = parseInt(state.turn || 0, 10) + 1;
+    if (!followUp) state.turn = parseInt(state.turn || 0, 10) + 1;
     state._last_chat_msg_count = chatMsgCount;
     state._last_user_msg_hash = _luHash;
   }
@@ -21290,7 +21330,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   );
   const arousalScanMsgs = chatOnly.length >= 2 ? chatOnly.slice(-2) : chatOnly;
 
-  if (state.turn > 1) {
+  if (state.turn > 1 && !followUp) {   // v7.28.0 — once per turn; a follow-up is the same turn
     // v7.13.4 — the per-/5 arousal gate is a PER-TURN attempt: each turn's gain re-rolls the gate
     // from current arousal (gain hits gate → PASS holds → FAIL crosses + keeps going). Clear last
     // turn's held/crossed VERDICT so it doesn't clamp this turn's gain — otherwise, now that gates
@@ -21315,9 +21355,12 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
     const prep = m.role === 'user' && _drinkPreparation(m.content);
     return prep ? Object.assign({}, m, { content: prep.visible }) : m;
   });
-  const recentForIntake = visibleRecent.length > 0 && recent[recent.length - 1].role === 'assistant'
+  let recentForIntake = visibleRecent.length > 0 && recent[recent.length - 1].role === 'assistant'
     ? visibleRecent.slice(0, -1)
     : visibleRecent;
+  // v7.28.0 — a follow-up re-sends the same user message; it was already read this turn, so blank it for
+  // detection (no second arousal, time skip, offer or creampie). Only the declared intake acts.
+  if (followUp) recentForIntake = recentForIntake.map(m => m.role === 'user' ? Object.assign({}, m, { content: '' }) : m);
 
   console.log('[XCW] Pill state: pending=' + (state._pending_pill || 'none') +
     ' active=' + (state.active_pill || 'none') +
@@ -21338,7 +21381,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   const drinks = state._prepared_drinks || {};
   const loose = state._xr_pending_pill;
   const looseDose = loose && [loose.color, loose.modifier, ...(loose.effects || []), 'pill'].filter(Boolean).join(' ');
-  const preparation = _drinkPreparation(lastUserMsg, looseDose);
+  const preparation = followUp ? null : _drinkPreparation(lastUserMsg, looseDose);
   let acceptedDrink = state._drank_prepared;
   const countedAtIngest = !!acceptedDrink;
   delete state._drank_prepared;
@@ -21372,7 +21415,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
     if (_xrPreSnapshot) delete _xrPreSnapshot._xr_pending_pill;
     _xRebuildSystem.engine.clearFlag('pill_pending');
   }
-  const visibleAction = preparation ? preparation.visible : lastUserMsg;
+  const visibleAction = followUp ? '' : (preparation ? preparation.visible : lastUserMsg);
   const userDrink = _drinkConsumed(visibleAction, drinks, name, false);
   const consumedDose = receipt || (userDrink && drinks[userDrink]);
   if (!receipt && userDrink) delete drinks[userDrink];

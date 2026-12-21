@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.28.2",
+  "version": "7.28.3",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -19653,10 +19653,13 @@ function _proseSwallowsPill(text, name) {
   var obj = '(?:it|the\\s+(?:[a-z-]+\\s+){0,4}?(?:pill|capsule|tablet|dose))';
   var swallow = new RegExp('\\b' + actor + '\\s+' + obj + '\\b', 'i');
   var pop = new RegExp('\\b' + actor + '\\s+' + obj + '\\s+(?:in|into|onto|on)\\s+my\\s+(?:mouth|tongue)\\b', 'i');
-  return String(text || '').split(/[.!?\n;]/).some(function (line) {
+  // Both actions belong to the speaker. Requiring the mouth and the swallow
+  // keeps merely handling a pill or watching another person take one neutral.
+  const beforeSwallow = /\bI\s+(?:pause|hesitate|consider)(?:\s+(?:it|this))?(?:\s+(?:briefly|for a moment))?\s+before\s+(?:popping|placing|putting)\s+(?:it|the (?:pill|capsule|tablet))\s+(?:in(?:to)? my mouth|on(?:to)? my tongue)\s+and\s+swallowing\s+(?:it|the (?:pill|capsule|tablet))\b/i;
+  return String(text || '').replace(/“[^”]*”|"[^"]*"/g, ' ').split(/[.!?\n;]/).some(function (line) {
     var m = swallow.exec(line);
     if (m && /\bpop/i.test(m[0]) && !pop.test(line)) m = null;   // "pop" counts only into the mouth
-    if (!m && !pop.test(line)) return false;
+    if (!m && !pop.test(line) && !beforeSwallow.test(line)) return false;
     return !/\b(?:not|never|no|refus\w*|won['’]?t|don['’]?t|didn['’]?t|can['’]?t|almost|nearly|pretend\w*|would|could|should|might|if|about to|going to|gonna|will|['’]ll|later|tomorrow|soon|want(?:s|ed)? to|try(?:ing)? to|instead)\b/i.test(line);
   });
 }
@@ -20032,6 +20035,9 @@ function _drinkConsumed(text, drinks, name, assistant) {
   const noun = '(?:' + _drinkKinds + '|' + _drinkVessel + '|it)';
   const obj = '(?:(?:from|of|down|up|the|a|my|his|her|their|offered|spiked|laced|cool|cold|whole|entire)\\s+)*(' + noun + ')\\b';
   const action = new RegExp('\\b(?:' + actor + ')\\s+(?:drink(?:s)?|drank|sip(?:s|ped)?|gulp(?:s|ed)?|down(?:s|ed)?|finish(?:es|ed)?|tak(?:e|es)\\s+a\\s+(?:sip|drink))\\s+' + obj, 'ig');
+  // In "I take the glass of water and sip it", "it" refers to that
+  // specific drink, even if more than one drink has been prepared.
+  const takeAndDrink = assistant && new RegExp(String.raw`\bI\s+(?:take|accept|lift|pick up)\s+(${_drinkName})(?:\s+from (?:you|your hand))?(?:\s+with (?:a |an )?(?:thank[- ]you |grateful |quick )?(?:smile|nod))?\s*,?\s*and\s+(?:then\s+)?(?:sip|drink|gulp|down|finish)\s+it\b`, 'i');
   const kinds = Object.keys(drinks);
   // A character quoting someone who says "I drink the water" isn't drinking it.
   const narration = String(text || '').replace(/“[^”]*”|"[^"]*"/g, ' ');
@@ -20039,6 +20045,10 @@ function _drinkConsumed(text, drinks, name, assistant) {
     if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
     action.lastIndex = 0;
     let m = action.exec(clause);
+    if (!m && takeAndDrink) {
+      const carried = takeAndDrink.exec(clause);
+      if (carried) m = [carried[0], carried[1].split(/\s+/).pop()];
+    }
     // Alexander describes liquid going down his throat in first person.
     if (!m && assistant) m = /\b(water|liquid|coffee|tea|juice|wine)\s+(?:slide|slip|flow|go|run)s?\s+down\s+my\s+throat\b/i.exec(clause);
     if (!m) continue;

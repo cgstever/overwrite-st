@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.6",
+  "version": "7.29.7",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -20153,22 +20153,28 @@ function _drinkConsumed(text, drinks, name, assistant) {
   const single = assistant && kinds.length === 1 ? kinds[0] : null;
   const vessel = single && vesselRe.test(single) ? single : null;
   const fits = o => o === 'it' || o === single || (!!vessel && o !== 'drink');
-  let vesselHeld = false, sawVessel = false;
+  let vesselHeld = false, sawVessel = false, heldOther = false;
   for (const clause of narration.split(/[.!?;\n]/)) {
     if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
     if (single) {
       const vh = new RegExp('\\bI\\s+(?:accept|take|lift|pick up|hold|grab|raise|bring|cradle|clutch|grip)\\s+(?:(?:the|a|your|this|that|offered|cool|cold|chilled)\\s+)*(?:' + _drinkVessel + ')\\b|\\b(?:' + _drinkVessel + ')\\s+in\\s+(?:my\\s+)?hands?\\b', 'i').exec(clause);
-      if (vh) vesselHeld = true;
+      // "I take the glass of coffee" names a different drink: that glass is not the spiked one, and a
+      // following "sip it" means the coffee.
+      const otherOf = new RegExp('\\b(?:' + _drinkVessel + ')\\s+of\\s+(?:(?:the|some|a|cool|cold|fresh|icy|chilled|hot|warm|iced)\\s+)*(' + _drinkKinds + ')\\b', 'i').exec(clause);
+      const clauseOther = !!(otherOf && otherOf[1].toLowerCase() !== 'drink' && !fits(otherOf[1].toLowerCase()));
+      if (vh) { vesselHeld = !clauseOther; heldOther = clauseOther; }
+      if (clauseOther) heldOther = true;
       const namesVessel = new RegExp('\\b(?:' + _drinkVessel + ')\\b', 'i').test(clause);
       // Setting down "the empty glass" they were holding means it was drunk.
       if (vesselHeld && new RegExp('\\b(?:empty|emptied|drained)\\s+(?:' + _drinkVessel + ')\\b', 'i').test(clause)) return single;
       const ger = new RegExp('\\b(?:(?:to|and|then|before|after)\\s+(?:sip|drink|gulp|down|finish)|sipping|drinking|gulping|downing|taking\\s+a\\s+(?:[\\w-]+[\\s,]+){0,2}?(?:sip|drink|gulp|swallow)\\s+(?:of|from))\\s+(?:from\\s+)?((?:(?:the|some|a|my|his|her|their|your|cool|cold|fresh|icy|chilled|offered)\\s+)*)(' + _drinkKinds + '|it)\\b', 'i').exec(clause);
-      if (ger && !/\b(?:my|his|her|their)\s/i.test(ger[1]) && fits(ger[2].toLowerCase()) && (vesselHeld || namesVessel || sawVessel || ger[2].toLowerCase() === single)) {
+      if (ger && !clauseOther && !(heldOther && ger[2].toLowerCase() === 'it') && !/\b(?:my|his|her|their)\s/i.test(ger[1]) && fits(ger[2].toLowerCase()) && (vesselHeld || namesVessel || sawVessel || ger[2].toLowerCase() === single)) {
         const lead = clause.slice(0, ger.index);
         // Completed, by the speaker: not planned ("about to sip"), not someone else ("I watch you sipping").
         if (/\bI\b/.test(lead) &&
             !/\b(?:about|going|ready|plan(?:s|ning)?|want(?:s|ing)?|tr(?:y|ies|ying)|start(?:s|ing)?|need(?:s)?|offer(?:s|ing)?)\s*$/i.test(lead) &&
             !/\b(?:watch(?:es|ing)?|see|seeing|as)\s+(?:you|him|her|them)\b/i.test(lead) &&
+              !/\b(?:watch(?:es|ing)?|see|seeing|observ(?:e|es|ing))\s+(?!me\b)[\w'-]+\s+(?:take|takes|taking|lift|lifts|raise|raises|pick|picks|grab|grabs|accept|accepts|sip|sips|drink|drinks)\b/i.test(lead) &&
             !/\b(?:you|he|she|they)\s*,?\s*$/i.test(lead)) return single;
       }
       // 7.29.6 — holding the one spiked drink, any sip/drink/gulp the speaker narrates counts ("I murmur, sipping
@@ -20183,7 +20189,7 @@ function _drinkConsumed(text, drinks, name, assistant) {
           if (/\b(?:about|going|ready|plan(?:s|ning)?|want(?:s|ing)?|tr(?:y|ies|ying)|start(?:s|ing)?|need(?:s)?|offer(?:s|ing)?|to)\s*$/i.test(lead) && !/\b(?:down|up|away)\s+to\s*$/i.test(lead)) continue;
           if (/\b(?:without|instead\s+of|refuse|refusing|not|don['’]?t|do\s+not|no|consider(?:s|ing)?|think(?:s|ing)?\s+(?:about|of)|contemplat(?:e|es|ing)|debat(?:e|es|ing)|resist(?:s|ing)?|avoid(?:s|ing)?|imagin(?:e|es|ing))\s*$/i.test(lead)) continue;
           if (/\b(?:set|put|hand|pass|give|leave|return|drop|push)(?:s|es)?\s+(?:it|the|my|this|that)\b/i.test(lead.slice(vh ? vh.index + vh[0].length : 0))) break;   // put down first
-          if (/\b(?:watch(?:es|ing)?|see|seeing|as)\s+(?:you|him|her|them)\b/i.test(lead) || /\b(?:you|he|she|they)\s*,?\s*$/i.test(lead)) continue;
+          if (/\b(?:watch(?:es|ing)?|see|seeing|as)\s+(?:you|him|her|them)\b/i.test(lead) || /\b(?:you|he|she|they)\s*,?\s*$/i.test(lead) || /\b(?:watch(?:es|ing)?|see|seeing|observ(?:e|es|ing))\s+(?!me\b)[\w'-]+\s+(?:take|takes|taking|lift|lifts|raise|raises|pick|picks|grab|grabs|accept|accepts|sip|sips|drink|drinks)\b/i.test(lead)) continue;
           const next = rest.match(/^\s*(?:\w+ly\s+)?(?:(?:of|from|at)\s+)?((?:(?:the|some|a|my|his|her|their|your|own|cool|cold|fresh|icy|chilled|offered)\s+)*)([\w-]+)?/i);
           if (next && /\b(?:my|his|her|their)\s/i.test(next[1] || '')) continue;                           // their own drink
           const w = next && next[2] ? next[2].toLowerCase() : '';
@@ -20192,7 +20198,7 @@ function _drinkConsumed(text, drinks, name, assistant) {
         }
       }
       if (/\b(?:set|put|hand|pass|give|leave|return|drop)(?:s)?\s+(?:it|the|my|this|that)\b/i.test(vh ? clause.slice(vh.index + vh[0].length) : clause)) vesselHeld = false;
-      if (namesVessel) sawVessel = true;
+      if (namesVessel && !clauseOther) sawVessel = true;
     }
     if (assistant && kinds.length === 1) {
       const pos = clause.search(sip);
@@ -20222,7 +20228,7 @@ function _drinkConsumed(text, drinks, name, assistant) {
     if (drinks[object]) return object;
     if (vessel && new RegExp('^(?:' + _drinkKinds + ')$').test(object) && fits(object) && !/\b(?:my|his|her|their)\s/i.test(m[0]) &&
         (new RegExp('\\b' + vessel + '\\b', 'i').test(clause) || vesselHeld)) return vessel;
-    if (/^(?:it|liquid|glass|cup|bottle|mug|drink)$/.test(object) && kinds.length === 1) {
+    if (/^(?:it|liquid|glass|cup|bottle|mug|drink)$/.test(object) && kinds.length === 1 && !(heldOther && object === 'it')) {
       const named = clause.match(new RegExp('\\b(?:' + _drinkKinds + ')\\b', 'ig')) || [];
       if (!named.some(n => !/^(?:liquid|drink)$/i.test(n) && n.toLowerCase() !== kinds[0])) return kinds[0];
     }

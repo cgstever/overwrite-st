@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.5",
+  "version": "7.29.6",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -20157,7 +20157,7 @@ function _drinkConsumed(text, drinks, name, assistant) {
   for (const clause of narration.split(/[.!?;\n]/)) {
     if (/\b(?:if|unless|would|could|won['’]?t|didn['’]?t|never|pretend|imagine)\b/i.test(clause)) continue;
     if (single) {
-      const vh = new RegExp('\\bI\\s+(?:accept|take|lift|pick up|hold|grab)\\s+(?:(?:the|a|your|this|that|offered)\\s+)*(?:' + _drinkVessel + ')\\b', 'i').exec(clause);
+      const vh = new RegExp('\\bI\\s+(?:accept|take|lift|pick up|hold|grab|raise|bring|cradle|clutch|grip)\\s+(?:(?:the|a|your|this|that|offered|cool|cold|chilled)\\s+)*(?:' + _drinkVessel + ')\\b|\\b(?:' + _drinkVessel + ')\\s+in\\s+(?:my\\s+)?hands?\\b', 'i').exec(clause);
       if (vh) vesselHeld = true;
       const namesVessel = new RegExp('\\b(?:' + _drinkVessel + ')\\b', 'i').test(clause);
       // Setting down "the empty glass" they were holding means it was drunk.
@@ -20170,6 +20170,26 @@ function _drinkConsumed(text, drinks, name, assistant) {
             !/\b(?:about|going|ready|plan(?:s|ning)?|want(?:s|ing)?|tr(?:y|ies|ying)|start(?:s|ing)?|need(?:s)?|offer(?:s|ing)?)\s*$/i.test(lead) &&
             !/\b(?:watch(?:es|ing)?|see|seeing|as)\s+(?:you|him|her|them)\b/i.test(lead) &&
             !/\b(?:you|he|she|they)\s*,?\s*$/i.test(lead)) return single;
+      }
+      // 7.29.6 — holding the one spiked drink, any sip/drink/gulp the speaker narrates counts ("I murmur, sipping
+      // slowly"), unless it is another or their own drink, planned or refused, or someone else drinking.
+      if (vesselHeld) {
+        const sipRx = /\b(?:sip(?:s|ped|ping)?|drink(?:s|ing)?|drank|gulp(?:s|ed|ing)?|swig(?:s|ged|ging)?|tak(?:e|es|ing)\s+a\s+(?:[\w-]+[\s,]+){0,2}?(?:sip|drink|gulp|swig|swallow)|took\s+a\s+(?:[\w-]+[\s,]+){0,2}?(?:sip|drink|gulp|swig|swallow)|swallow(?:s|ed|ing)?\s+(?:it|some|a\s+mouthful))\b/ig;
+        let sm;
+        while ((sm = sipRx.exec(clause))) {
+          const lead = clause.slice(0, sm.index), rest = clause.slice(sm.index + sm[0].length);
+          if (/\b(?:the|a|an|my|your|his|her|their|this|that|another)\s*$/i.test(lead)) continue;          // "the drink" as a noun
+          if (!/\bI\b/.test(lead)) continue;
+          if (/\b(?:about|going|ready|plan(?:s|ning)?|want(?:s|ing)?|tr(?:y|ies|ying)|start(?:s|ing)?|need(?:s)?|offer(?:s|ing)?|to)\s*$/i.test(lead) && !/\b(?:down|up|away)\s+to\s*$/i.test(lead)) continue;
+          if (/\b(?:without|instead\s+of|refuse|refusing|not|don['’]?t|do\s+not|no|consider(?:s|ing)?|think(?:s|ing)?\s+(?:about|of)|contemplat(?:e|es|ing)|debat(?:e|es|ing)|resist(?:s|ing)?|avoid(?:s|ing)?|imagin(?:e|es|ing))\s*$/i.test(lead)) continue;
+          if (/\b(?:set|put|hand|pass|give|leave|return|drop|push)(?:s|es)?\s+(?:it|the|my|this|that)\b/i.test(lead.slice(vh ? vh.index + vh[0].length : 0))) break;   // put down first
+          if (/\b(?:watch(?:es|ing)?|see|seeing|as)\s+(?:you|him|her|them)\b/i.test(lead) || /\b(?:you|he|she|they)\s*,?\s*$/i.test(lead)) continue;
+          const next = rest.match(/^\s*(?:\w+ly\s+)?(?:(?:of|from|at)\s+)?((?:(?:the|some|a|my|his|her|their|your|own|cool|cold|fresh|icy|chilled|offered)\s+)*)([\w-]+)?/i);
+          if (next && /\b(?:my|his|her|their)\s/i.test(next[1] || '')) continue;                           // their own drink
+          const w = next && next[2] ? next[2].toLowerCase() : '';
+          if (w && new RegExp('^(?:' + _drinkKinds + ')$').test(w) && w !== 'drink' && !fits(w)) continue;    // a different drink
+          return single;
+        }
       }
       if (/\b(?:set|put|hand|pass|give|leave|return|drop)(?:s)?\s+(?:it|the|my|this|that)\b/i.test(vh ? clause.slice(vh.index + vh[0].length) : clause)) vesselHeld = false;
       if (namesVessel) sawVessel = true;

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.29.7",
+  "version": "7.30.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13513,6 +13513,150 @@ function applyClothingArousal(state, rs) {
 // SCENE TRACKER
 // ──────────────────────────────────────────────────────────────────────────────
 
+// v7.30.0 — PROSE CLOTHING TRACKER. With a no-form profile (Euryale writes prose only) the model never sends
+// [SCENE_STATE], which was the only writer of _last_clothing_char, so a shirt pulled off or "Naked now" never
+// reached the prompt or the HUD (Cody 12/23). This reads completed undressing / dressing of the CHARACTER's
+// clothes from the player's own action and from the reply (incl. a follow-up). Dialogue, requests, plans and
+// someone else's clothes don't count. Owner words: the reply says "my", the player says "her/his/their/your/<name>'s".
+const _CLOTH_GROUPS = [
+  ['under_low', 'boxer[- ]briefs|boxers|briefs|panties|underwear|knickers|thong|g-string|boy ?shorts|trunks|undies'],
+  ['under_top', 'sports bra|bralette|bra|binder|undershirt'],
+  ['full', 'dress|gown|robe|jumpsuit|romper|bodysuit|onesie|nightgown|nightie|sundress|bathrobe|kimono'],
+  ['top', 't-shirt|tshirt|tee|shirt|blouse|crop top|tank top|tube top|top|tank|camisole|cami|sweater|hoodie|jumper|jacket|coat|flannel|cardigan|vest|polo|sweatshirt|corset|button-down|henley'],
+  ['bottom', 'pants|jeans|trousers|shorts|skirt|leggings|cargos|slacks|joggers|sweatpants|chinos|miniskirt|capris|overalls'],
+  ['feet', 'boots|boot|shoes|shoe|sneakers|heels|sandals|socks|stockings|slippers|loafers|flats|trainers|tights|pantyhose'],
+];
+const _CLOTH_WORD = _CLOTH_GROUPS.map(g => g[1]).join('|');
+function _clothGroup(word) {
+  const w = String(word || '').toLowerCase();
+  for (const [g, rx] of _CLOTH_GROUPS) if (new RegExp('^(?:' + rx + ')$', 'i').test(w)) return g;
+  return null;
+}
+// "thick flannel shirt over cotton tee, wool blend, loose cargo pants, baggy" -> items; descriptor-only
+// segments stay with the garment before them; "X over Y" is two garments.
+function _clothItems(outfit) {
+  const items = [];
+  for (const seg of String(outfit || '').split(/\s*[,;|]\s*/)) {
+    if (!seg || /^none$/i.test(seg)) continue;
+    const parts = seg.split(/\s+(?:over|under|beneath|with|and)\s+/i);
+    const allGarments = parts.length > 1 && parts.every(p => new RegExp('\\b(?:' + _CLOTH_WORD + ')\\b', 'i').test(p));
+    for (const p of (allGarments ? parts : [seg])) {
+      const m = p.match(new RegExp('\\b(' + _CLOTH_WORD + ')\\b', 'ig'));
+      if (m) items.push({ text: p.trim(), nouns: m.map(x => x.toLowerCase()), group: _clothGroup(m[m.length - 1]) });
+      else if (items.length) items[items.length - 1].text += ', ' + p.trim();
+    }
+  }
+  return items;
+}
+function _trackClothingProse(state, text, role, name) {
+  if (!state || !text) return false;
+  const outfit = state._last_clothing_char || '';
+  const nude = /\b(nude|naked|undressed|stripped)\b/i.test(outfit);
+  let items = nude ? [] : _clothItems(outfit);
+  const stash = Array.isArray(state._prose_clothing_stash) ? state._prose_clothing_stash.slice() : [];
+  const nm = String(name || '').trim().split(/\s+/)[0].replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+  const owner = role === 'assistant' ? '(?:my|the)' : '(?:her|his|their|your|the' + (nm ? '|' + nm + "['’]s" : '') + ')';
+  const self = role === 'assistant' ? '(?:I|I\'m|I am|me|myself)' : '(?:she|he|they|she\'s|he\'s|they\'re|her|him|them|herself|himself|themselves' + (nm ? '|' + nm : '') + ')';
+  const adj = "(?:(?!(?:my|your|his|her|their|our|its)\\b)[\\w'-]+\\s+){0,3}?";   // a possessive is an owner, never an adjective
+  const garment = '(' + _CLOTH_WORD + '|clothes|clothing|outfit|everything)';
+  const offVerb = '(?:take|takes|took|taking|pull|pulls|pulled|pulling|tug|tugs|tugged|tugging|yank|yanks|yanked|yanking|peel|peels|peeled|peeling|strip|strips|stripped|stripping|slide|slides|slid|sliding|push|pushes|pushed|pushing|shrug|shrugs|shrugged|shrugging|kick|kicks|kicked|kicking|toss|tosses|tossed|tossing|throw|throws|threw|throwing|drop|drops|dropped|dropping|ease|eases|eased|easing|work|works|worked|working|wrestle|wrestles|wrestled|rip|rips|ripped|ripping|tear|tears|tore|tearing|lift|lifts|lifted|lifting|unhook|unhooks|unhooked|unhooking)';
+  const outVerb = '(?:shimmy|shimmies|shimmied|shimmying|slip|slips|slipped|slipping|wriggle|wriggles|wriggled|wriggling|wiggle|wiggles|wiggled|wiggling|step|steps|stepped|stepping|climb|climbs|climbed|climbing|squirm|squirms|squirmed|squirming|get|gets|got|getting)\\s+out\\s+of';
+  const removeVerb = '(?:remove|removes|removed|removing|discard|discards|discarded|discarding|shed|sheds|shedding|unclasp|unclasps|unclasped|unclasping)';
+  const intent = /\b(?:want|wants|wanted|wish|would|will|could|should|shall|going to|gonna|about to|plan|plans|imagine|imagines|if|unless|never|don['’]?t|doesn['’]?t|didn['’]?t|won['’]?t|can['’]?t|cannot|refuse|refuses|try to|tries to|ask|asks|asked|tell|tells|told|order|orders|beg|begs|let me|let you|wait for|waiting for|without|consider|considers|considering|think about|thinks about|thinking about|contemplat\w*|debat\w*|dream|dreams|dreaming|fantas\w*|daydream\w*|pretend\w*|picture|pictures|picturing|remember\w*)\b/i;
+  const prose = String(text).split(/<scene[_-]state\b|\[scene_state\]/i)[0].replace(/[“”"][^“”"]*[“”"]/g, ' ').replace(/’/g, "'").replace(/\*/g, ' ');
+  let changed = false, last = null, allOff = false;
+  const removed = [], added = [];
+  const SYN = [/^(?:shirt|t-shirt|tshirt|tee|blouse|top|polo|button-down|henley|flannel|camisole|cami|tank|tank top|crop top|tube top)$/,
+    /^(?:sweater|jumper|hoodie|sweatshirt|cardigan)$/, /^(?:jacket|coat)$/,
+    /^(?:pants|jeans|trousers|cargos|slacks|joggers|sweatpants|chinos|leggings)$/, /^(?:skirt|miniskirt)$/, /^(?:shorts)$/,
+    /^(?:underwear|panties|briefs|boxers|boxer[- ]briefs|knickers|thong|g-string|undies|trunks|boy ?shorts)$/, /^(?:bra|bralette|sports bra|binder)$/,
+    /^(?:shoes|shoe|heels|sneakers|boots|boot|sandals|flats|loafers|trainers|slippers)$/, /^(?:socks|stockings|tights|pantyhose)$/,
+    /^(?:dress|gown|sundress|robe|bathrobe|nightgown|nightie|jumpsuit|romper|bodysuit|onesie|kimono)$/];
+  const synOf = w => SYN.find(r => r.test(w));
+  const takeOff = (word) => {
+    const w = word.toLowerCase();
+    if (/^(?:clothes|clothing|outfit|everything)$/.test(w)) { allGone(); return; }
+    let hit = items.findIndex(it => it.nouns.includes(w));
+    const syn = synOf(w);
+    // a near-synonym ("shirt" for the blouse), but not again once that kind already came off this reply
+    if (hit < 0 && syn && !removed.some(it => it.nouns.some(n => syn.test(n))) && !stash.some(t => new RegExp('\\b' + w + '\\b', 'i').test(t)))
+      hit = items.findIndex(it => it.nouns.some(n => syn.test(n)));
+    if (hit >= 0) { const it = items.splice(hit, 1)[0]; removed.push(it); stash.push(it.text); last = w; }
+  };
+  const allGone = () => { for (const it of items) { removed.push(it); stash.push(it.text); } items = []; };
+  // another named person doing it ("Mia takes off her shirt") is not the character
+  const otherActor = (lead) => {
+    const mm = /\b([A-Z][a-z]+)(?:\s+\w+ly)?\s*$/.exec(lead);
+    return !!(mm && mm[1] !== 'I' && (!nm || mm[1].toLowerCase() !== nm.toLowerCase()) && !/^(?:And|Then|Now|Slowly|Finally|Quickly|Gently|She|He|They)$/.test(mm[1]));
+  };
+  const steps = prose.split(/[.!?;\n]+|\s*,?\s*\b(?:and\s+)?then\b|\s*,?\s+and\s+(?=(?:I\s+|she\s+|he\s+|they\s+)?(?:put|puts|pull|pulls|pulled|slip|slips|slipped|tug|tugs|tugged)\s+(?:back\s+)?(?:on|into)\b)/i);
+  for (const clause of steps) {
+    if (!clause || !clause.trim() || intent.test(clause)) continue;
+    let m;
+    // whole-body: "Naked now", "I'm naked", "leaving me naked", "strip her naked", "undress her"
+    if (new RegExp('(?:^\\s*(?:completely\\s+|fully\\s+|stark\\s+)?(?:naked|nude)\\s+now\\b|\\b' + self + '\\s+(?:am\\s+|is\\s+|are\\s+|was\\s+|now\\s+|stand\\s+|stands\\s+|standing\\s+|lie\\s+|lies\\s+|lying\\s+|sit\\s+|sits\\s+|sitting\\s+)?(?:completely\\s+|fully\\s+|stark\\s+|totally\\s+)?(?:naked|nude)\\b|\\bleav(?:e|es|ing)\\s+' + self + '\\s+(?:completely\\s+|fully\\s+)?(?:naked|nude|bare)\\b|\\bstrip(?:s|ped|ping)?\\s+' + self + '\\s+(?:completely\\s+)?(?:naked|bare)\\b|\\bundress(?:es|ed|ing)?\\s+' + self + '\\b|\\b' + self + '\\s+(?:undress|undresses|undressed|get undressed|gets undressed|got undressed|strip(?:s|ped)?\\s+(?:down|naked|bare|off))\\b)', 'i').test(clause)) { allGone(); continue; }
+    // dressing: "get dressed", "put her shirt back on", "pull on my jeans", "slip into the dress"
+    if (new RegExp('\\b' + self + '\\s+(?:get|gets|got|getting)\\s+dressed\\b|\\bdress(?:es|ed)?\\s+' + self + '\\b', 'i').test(clause)) {
+      for (const t of stash.splice(0)) { items.push(..._clothItems(t)); added.push(t); }
+      removed.length = 0;
+      continue;
+    }
+    const onRe = new RegExp('\\b(?:put|puts|putting|pull|pulls|pulled|pulling|slip|slips|slipped|slipping|tug|tugs|tugged)\\s+(?:back\\s+)?(?:on\\s+|into\\s+)?' + owner + '?\\s*' + adj + garment + '(?:\\s+back)?\\s+on\\b|\\b(?:put|puts|putting|pull|pulls|pulled|pulling|slip|slips|slipped|slipping)\\s+(?:back\\s+)?(?:on|into)\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig');
+    let onHit = false;
+    while ((m = onRe.exec(clause))) {
+      const w = (m[1] || m[2] || '').toLowerCase(); if (!w || otherActor(clause.slice(0, m.index))) continue;
+      onHit = true;
+      const syn = synOf(w);
+      if (items.some(it => it.nouns.includes(w))) continue;                       // already wearing it
+      const si = stash.findIndex(t => new RegExp('\\b' + w + '\\b', 'i').test(t));
+      let t = si >= 0 ? stash.splice(si, 1)[0] : null;
+      if (!t) {                                                                   // a new garment: keep "blue sweater"
+        const words = m[0].replace(/[^\w\s'-]/g, ' ').trim().split(/\s+/);
+        const at = words.map(x => x.toLowerCase()).lastIndexOf(w.split(/\s+/).pop());
+        const pre = words.slice(Math.max(0, at - 3), at).filter(x => !/^(?:put|puts|putting|pull|pulls|pulled|pulling|slip|slips|slipped|slipping|tug|tugs|tugged|back|on|into|the|a|an|my|her|his|their|your)$/i.test(x));
+        t = pre.concat(w).join(' ');
+      }
+      items.push(..._clothItems(t)); added.push(t);
+    }
+    if (onHit) continue;
+    // removal with a named garment
+    const rx = [
+      new RegExp('\\b' + offVerb + '\\s+(?:off\\s+|down\\s+|away\\s+)?' + owner + '\\s+' + adj + garment + '\\b(?=[^,]{0,40}?\\b(?:off|down|away|aside|over\\s+\\w+\\s+head|to\\s+the\\s+floor|free)\\b)', 'ig'),
+      new RegExp('\\b' + offVerb + '\\s+(?:off|down|away)\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig'),
+      new RegExp('\\b' + outVerb + '\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig'),
+      new RegExp('\\b' + removeVerb + '\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig'),
+      new RegExp('\\b(?:unbutton|unbuttons|unbuttoned|unzip|unzips|unzipped)\\s+' + owner + '\\s+' + adj + garment + '\\b[^,]{0,60}?\\b(?:off|down|away|aside|open and)\\b', 'ig'),
+    ];
+    let any = false;
+    for (const r of rx) while ((m = r.exec(clause))) { if (otherActor(clause.slice(0, m.index))) continue; takeOff(m[1]); any = true; }
+    // "... pushing them down", "shrug it off" -> the garment just mentioned in this reply
+    if (last && new RegExp('\\b' + offVerb + '\\s+(?:it|them)\\s+(?:off|down|away|aside)\\b', 'i').test(clause)) { any = true; }
+    if (new RegExp('\\b(?:unbutton|unbuttons|unbuttoned|unzip|unzips|unzipped)\\s+' + owner + '\\s+' + adj + garment + '\\b', 'i').test(clause) &&
+        new RegExp('\\b' + offVerb + '\\s+(?:it|them)\\s+(?:off|down)\\b', 'i').test(clause)) {
+      const um = new RegExp('\\b(?:unbutton|unbuttons|unbuttoned|unzip|unzips|unzipped)\\s+' + owner + '\\s+' + adj + garment + '\\b', 'i').exec(clause);
+      takeOff(um[1]); any = true;
+    }
+    // "along with my soaked underwear"
+    if (any || removed.length) {
+      const al = new RegExp('\\balong\\s+with\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig');
+      while ((m = al.exec(clause))) takeOff(m[1]);
+    }
+    // exposure: "her tits exposed", "bare breasts" -> tops and bra are off
+    if (new RegExp('\\b(?:' + (role === 'assistant' ? 'my' : '(?:her|his|their|your)') + '\\s+)?(?:tits|breasts|boobs|chest|nipples)\\s+(?:are\\s+|now\\s+)?(?:exposed|bare|free|naked|spill(?:ing)?\\s+free)\\b|\\bbare\\s+(?:breasts|chest|tits)\\b', 'i').test(clause) && any) {
+      for (let i = items.length - 1; i >= 0; i--) if (/^(?:top|under_top|full)$/.test(items[i].group)) removed.push(...items.splice(i, 1));
+    }
+  }
+  if (!removed.length && !added.length) return false;
+  state._prose_clothing_stash = stash;
+  if (!state._clothing_removed_char) state._clothing_removed_char = {};
+  for (const it of removed) state._clothing_removed_char[it.text] = { zone: it.group };
+  for (const t of added) delete state._clothing_removed_char[t];
+  state._last_clothing_char = items.length ? items.map(it => it.text).join(', ') : 'nude';
+  state._clothing_naked_char = !items.length;
+  console.log('[XCW] Clothing (prose, ' + role + '): ' + state._last_clothing_char);
+  return true;
+}
+
 function parseSceneTracker(text, rs) {
   if (!text) return null;
   const st = rs.scene_tracker || {};
@@ -19802,7 +19946,8 @@ function handleResponse({assistantText, userText, state, events, config, followU
     if (_newClothingUser) state._last_clothing_user = _newClothingUser;
     console.log('[XCW] Scene parsed:', Object.entries(sceneData).map(([k,v]) => k + '=' + v).join(' | '));
   } else {
-    console.log('[XCW] Scene parse returned null — model did not emit [SCENE_STATE] block, clothing state unchanged');
+    if (!_trackClothingProse(state, assistantText, 'assistant', state._chosen_name || state._card_name))   // v7.30.0
+      console.log('[XCW] Scene parse returned null — model did not emit [SCENE_STATE] block, clothing state unchanged');
     // v6.5.230: Diagnostic — print last 800 chars of raw assistant text when
     // parse fails, so we can see exactly what the model emitted (or failed to).
     // Helps distinguish "model emitted nothing" from "model emitted something
@@ -21872,6 +22017,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   // Older saves already narrated confirmed pregnancy to the character.
   else if (!state._pregnancy_discovery) state._pregnancy_discovery = {character:'known', source:'legacy'};
   if (!followUp) _observeDiscovery(state, lastUserMsg, 'user');
+  if (!followUp) _trackClothingProse(state, lastUserMsg, 'user', state._chosen_name || name);   // v7.30.0
   state._last_user_text_for_test = followUp ? '' : lastUserMsg;   // v7.29.2 — handed-test guard reads it
   const eventLoss = state._identity_gate_loss + (hadOrgasm ? 2 : 0) + (conceived ? 4 : 0);
   delete state._identity_gate_loss;

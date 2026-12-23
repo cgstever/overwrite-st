@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.30.0",
+  "version": "7.30.1",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13551,7 +13551,7 @@ function _clothItems(outfit) {
 function _trackClothingProse(state, text, role, name) {
   if (!state || !text) return false;
   const outfit = state._last_clothing_char || '';
-  const nude = /\b(nude|naked|undressed|stripped)\b/i.test(outfit);
+  const nude = /^\s*(?:completely\s+|fully\s+)?(?:nude|naked|undressed|stripped|none)\s*$/i.test(outfit);   // the whole outfit, not a 'nude dress'
   let items = nude ? [] : _clothItems(outfit);
   const stash = Array.isArray(state._prose_clothing_stash) ? state._prose_clothing_stash.slice() : [];
   const nm = String(name || '').trim().split(/\s+/)[0].replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
@@ -13626,6 +13626,7 @@ function _trackClothingProse(state, text, role, name) {
       new RegExp('\\b' + outVerb + '\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig'),
       new RegExp('\\b' + removeVerb + '\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig'),
       new RegExp('\\b(?:unbutton|unbuttons|unbuttoned|unzip|unzips|unzipped)\\s+' + owner + '\\s+' + adj + garment + '\\b[^,]{0,60}?\\b(?:off|down|away|aside|open and)\\b', 'ig'),
+      new RegExp('\\blet(?:s|ting)?\\s+' + owner + '\\s+' + adj + garment + '\\s+(?:fall|falls|drop|drops|slip|slips|slide|slides|pool|pools|puddle|puddles)\\s+(?:away|off|open|aside|free|down\\s+(?:my|her|his|their|your)\\s+(?:legs|arms|body)|to\\s+the\\s+(?:floor|ground|bed)|from\\s+(?:my|her|his|their|your)\\s+(?:shoulders|body|hips))\\b', 'ig'),
     ];
     let any = false;
     for (const r of rx) while ((m = r.exec(clause))) { if (otherActor(clause.slice(0, m.index))) continue; takeOff(m[1]); any = true; }
@@ -13641,10 +13642,20 @@ function _trackClothingProse(state, text, role, name) {
       const al = new RegExp('\\balong\\s+with\\s+' + owner + '?\\s*' + adj + garment + '\\b', 'ig');
       while ((m = al.exec(clause))) takeOff(m[1]);
     }
-    // exposure: "her tits exposed", "bare breasts" -> tops and bra are off
-    if (new RegExp('\\b(?:' + (role === 'assistant' ? 'my' : '(?:her|his|their|your)') + '\\s+)?(?:tits|breasts|boobs|chest|nipples)\\s+(?:are\\s+|now\\s+)?(?:exposed|bare|free|naked|spill(?:ing)?\\s+free)\\b|\\bbare\\s+(?:breasts|chest|tits)\\b', 'i').test(clause) && any) {
-      for (let i = items.length - 1; i >= 0; i--) if (/^(?:top|under_top|full)$/.test(items[i].group)) removed.push(...items.splice(i, 1));
-    }
+    // exposure: "her tits exposed", "letting my shirt fall away to reveal ... my new body", "my pussy is bare"
+    // ("bare" alone counts only once something came off in this text: a "bare pussy" is often just shaved).
+    const own = role === 'assistant' ? '(?:my)' : '(?:her|his|their|your' + (nm ? '|' + nm + "['’]s" : '') + ')';
+    const peel = (rx) => { for (let i = items.length - 1; i >= 0; i--) if (rx.test(items[i].group)) { const it = items.splice(i, 1)[0]; removed.push(it); stash.push(it.text); } };
+    const exposed = '(?:exposed|on display|uncovered|naked|free|spill(?:s|ing)?\\s+free)' , bareOk = removed.length > 0;
+    const upper = '(?:tits|breasts|boobs|chest|nipples)', lower = '(?:pussy|cunt|cock|dick|crotch|sex|groin|ass|butt|mound)';
+    const expo = (rx) => { const mm = rx.exec(clause); return !!(mm && !otherActor(clause.slice(0, mm.index)) && !/\b(?:says|said|tells|told|asks|asked)\b/i.test(clause.slice(0, mm.index))); };
+    const state2 = bareOk ? '(?:bare|' + exposed + ')' : exposed;
+    if (expo(new RegExp('\\b' + own + '\\s+(?:[\\w-]+\\s+){0,2}?' + upper + '\\s+(?:are\\s+|is\\s+|now\\s+|left\\s+|lie\\s+)?' + state2 + '\\b|\\b' + own + '\\s+bare\\s+' + upper + '\\b', 'i')))
+      peel(/^(?:top|under_top|full)$/);
+    if (any && removed.some(it => /^(?:top|full)$/.test(it.group)) && expo(new RegExp('\\b(?:reveal|reveals|revealed|revealing|expose|exposes|exposed|exposing|bare|bares|baring|bared)\\b[^,.]{0,40}?\\b' + own + '\\s+(?:[\\w-]+\\s+){0,3}?(?:breasts|tits|boobs|chest|nipples|curves|torso|body)\\b', 'i')))
+      peel(/^(?:top|under_top|full)$/);
+    if (expo(new RegExp('\\b' + own + '\\s+(?:[\\w-]+\\s+){0,2}?' + lower + '\\s+(?:is\\s+|are\\s+|now\\s+|lies\\s+|left\\s+)?' + state2 + '\\b', 'i')))
+      peel(/^(?:bottom|under_low|full)$/);
   }
   if (!removed.length && !added.length) return false;
   state._prose_clothing_stash = stash;
@@ -18745,7 +18756,7 @@ function buildHeader(name, cardSex, state, notes, events, rs, persona, personaSt
   var charClothing = '';
   var _liveClothing = state._last_clothing_char || '';
   if (_liveClothing) {
-    var _nudeRe = /\b(nude|naked|undressed|stripped|bare|exposed)\b/i;
+    var _nudeRe = /^\s*(?:completely\s+|fully\s+)?(nude|naked|undressed|stripped|bare|exposed)\s*[.!]?\s*$/i;   // v7.30.1 — a 'nude dress' is clothing
     if (_nudeRe.test(_liveClothing)) {
       charClothing = 'nude';
     } else {
@@ -22980,6 +22991,16 @@ function _localizeResult(res, state, rs) {
   }
   try {
     if (!_LOCAL_PROSE_MODE || (typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false) || !res || !state) return res;
+    // v7.30.1 — what the character has on, as a plain line near the end of every local generation (ordinary turn,
+    // pill, transformation and its follow-up). The Clothing line deep in the character block was missed and the
+    // model invented garments: a bra on an FTM character after top surgery (Cody 12/23).
+    var _cl = String(state._last_clothing_char || '').trim();
+    if (_cl) {
+      var _cn = res.name || state._chosen_name || state._card_name || 'The character';
+      res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: /^\s*(?:completely\s+|fully\s+)?(?:nude|naked|undressed|stripped)\s*[.!]?\s*$/i.test(_cl)
+        ? _cn + ' is naked: no clothing at all.'
+        : _cn + ' is wearing only: ' + _clothItems(_cl).map(function (it) { return it.text; }).join('; ') + '. Nothing else is on ' + _cn + '; never add other clothing.' }]);
+    }
     // v7.24.4 — the turn right after a transformation (first send or a swipe of it): say plainly that the
     // change is over, so a small model neither restarts it nor keeps it going (Cody 12/18, Anubis-Mini).
     if (!state._tx_user_block) {
@@ -23628,7 +23649,7 @@ function buildXcwHudHtml(state, rs) {
       var clothing = s._last_clothing_char || '';
       if (!clothing) return '';
 
-      var isNude = /\b(nude|naked|undressed|stripped)\b/i.test(clothing);
+      var isNude = /^\s*(?:completely\s+|fully\s+)?(nude|naked|undressed|stripped)\s*[.!]?\s*$/i.test(clothing);
       var display = isNude ? 'nude' : clothing;
       var displayShort = display.length > 48 ? display.substring(0, 45) + '...' : display;
       var nudeColor = isNude ? '#ef9a9a' : '#bbb';

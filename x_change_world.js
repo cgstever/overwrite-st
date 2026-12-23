@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.30.1",
+  "version": "7.30.2",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13664,6 +13664,7 @@ function _trackClothingProse(state, text, role, name) {
   for (const t of added) delete state._clothing_removed_char[t];
   state._last_clothing_char = items.length ? items.map(it => it.text).join(', ') : 'nude';
   state._clothing_naked_char = !items.length;
+  if (state._scene_tracker) state._scene_tracker.clothing_char = state._last_clothing_char;
   console.log('[XCW] Clothing (prose, ' + role + '): ' + state._last_clothing_char);
   return true;
 }
@@ -21196,6 +21197,7 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
   // THE MAIN FUNCTION — Port of Python lines 15499-15707 exactly
   personaState = personaState || {};  // guard against undefined
   // v7.7.6 — stamp engine version into state so off-device debug pulls can show it
+  if (!followUp) _restoreTurnWardrobe(state);
   if (state && typeof state === 'object') state.engine_version = LORE_DATA.version;
   console.log('[XCW] processTurn called, systemText length:', (systemText || '').length,
     'messages:', (messages || []).length, 'charNameHint:', charNameHint,
@@ -23212,6 +23214,84 @@ var _xcwHudPollTimer = null;
 // state but the AI response hasn't been written to chat yet, so chat-variable
 // lookup returns null. Without this, the HUD would show "Waiting for first
 // turn..." even after the user's first message was processed.
+// Reconstruct only wardrobe fields for old replies whose own log confirms prose tracking.
+// The selected swipe and its predecessor determine the result. Never rerun other mechanics.
+const _legacyWardrobes = new WeakMap();
+function _isLegacyWardrobe(s) {
+  return s && /^7\.(?:29\.\d+|30\.[01])$/.test(s.engine_version);
+}
+
+function _priorWardrobe(chat, index) {
+  let previous, precedingSave, userText = '';
+  for (let i = 0; i <= index; i++) {
+    const m = chat[i];
+    if (!m || m.is_system) continue;
+    if (m.is_user) { userText = m.mes || ''; continue; }
+    const slot = m.swipe_id || 0;
+    const saved = m.variables?.[slot]?.state;
+    const text = m.swipes?.[slot] ?? m.mes ?? '';
+    if (!saved) { previous = precedingSave = undefined; userText = ''; continue; }
+    const cached = _legacyWardrobes.get(saved);
+    let result = saved;
+    if (cached && cached.previous === previous && cached.user === userText && cached.text === text &&
+        cached.outfit === saved._last_clothing_char) {
+      result = cached.result;
+    } else if (_isLegacyWardrobe(saved) && saved._last_clothing_char) {
+      const log = saved._debug_dump?.turn_log;
+      const hasLog = Array.isArray(log);
+      const prose = hasLog && log.some(l => / LOG +\[XCW\] (Scene parse returned null|Clothing \(prose,)/.test(l));
+      const form = hasLog && log.some(l => / LOG +\[XCW\] Scene parsed:/.test(l));
+      if (prose && !form) {
+        const early = /^7\.29\./.test(saved.engine_version);
+        const same = previous && saved.turn === precedingSave.turn + 1 &&
+          saved._card_name === precedingSave._card_name &&
+          (!early || saved._last_clothing_char === precedingSave._last_clothing_char);
+        // A pre-tracker turn's saved clothing is its starting outfit. A later turn may
+        // already have applied some actions, so it needs its actual predecessor.
+        const seed = same ? previous : early ? saved : null;
+        if (seed) {
+          const w = { _last_clothing_char: seed._last_clothing_char,
+            _clothing_removed_char: { ...seed._clothing_removed_char },
+            _prose_clothing_stash: [...(seed._prose_clothing_stash || [])],
+            _clothing_naked_char: seed._clothing_naked_char };
+          const name = saved._chosen_name || saved._card_name;
+          _trackClothingProse(w, userText, 'user', name);
+          _trackClothingProse(w, text, 'assistant', name);
+          result = { ...saved, ...w };
+          if (saved._scene_tracker) result._scene_tracker = { ...saved._scene_tracker, clothing_char: w._last_clothing_char };
+        }
+      }
+      _legacyWardrobes.set(saved, { previous, user: userText, text, outfit: saved._last_clothing_char, result });
+    }
+    previous = result;
+    precedingSave = saved;
+    userText = '';
+  }
+  return previous;
+}
+
+// processTurn receives a clone of a selected save. Match that exact snapshot before
+// copying repaired clothes into it, including on a regeneration from an older reply.
+function _restoreTurnWardrobe(state) {
+  if (!_isLegacyWardrobe(state) || !state._xr_snapshot_id || typeof SillyTavern === 'undefined') return;
+  const chat = SillyTavern.getContext?.()?.chat || [];
+  for (let i = chat.length - 1; i >= 0; i--) {
+    const m = chat[i];
+    const s = m?.variables?.[m.swipe_id || 0]?.state;
+    if (!s || s.turn !== state.turn || s._xr_snapshot_id !== state._xr_snapshot_id ||
+        s._last_clothing_char !== state._last_clothing_char) continue;
+    const fixed = _priorWardrobe(chat, i);
+    if (fixed && fixed !== s) {
+      state._last_clothing_char = fixed._last_clothing_char;
+      state._clothing_naked_char = fixed._clothing_naked_char;
+      state._clothing_removed_char = { ...fixed._clothing_removed_char };
+      state._prose_clothing_stash = [...fixed._prose_clothing_stash];
+      if (state._scene_tracker) state._scene_tracker.clothing_char = fixed._last_clothing_char;
+    }
+    break;
+  }
+}
+
 function _xcwReadLiveState() {
   try {
     if (typeof SillyTavern !== 'undefined' && SillyTavern.getContext) {
@@ -23222,7 +23302,7 @@ function _xcwReadLiveState() {
         if (msg && !msg.is_user && !msg.is_system) {
           var sid = msg.swipe_id || 0;
           var s = msg.variables && msg.variables[sid] && msg.variables[sid].state;
-          if (s) return s;
+          if (s) return _isLegacyWardrobe(s) ? _priorWardrobe(chat, i) : s;
         }
       }
     }
@@ -23651,12 +23731,11 @@ function buildXcwHudHtml(state, rs) {
 
       var isNude = /^\s*(?:completely\s+|fully\s+)?(nude|naked|undressed|stripped)\s*[.!]?\s*$/i.test(clothing);
       var display = isNude ? 'nude' : clothing;
-      var displayShort = display.length > 48 ? display.substring(0, 45) + '...' : display;
       var nudeColor = isNude ? '#ef9a9a' : '#bbb';
 
       return '<details data-hud-section="clothing" style="margin-top:4px;">' +
         '<summary style="cursor:pointer;font-size:12px;color:#888;">' +
-          '&#x1F457; Clothing: <span style="color:' + nudeColor + ';">' + esc(displayShort) + '</span>' +
+          '&#x1F457; Clothing: <span style="color:' + nudeColor + ';">' + esc(display) + '</span>' +
         '</summary>' +
         '<div style="margin-top:4px;font-size:11px;color:#bbb;word-break:break-word;">' + esc(display) + '</div>' +
       '</details>';
@@ -23881,7 +23960,9 @@ function getDebugInfo(state, events, config, personaState) {
   const sceneClothing = (s._scene_tracker || {}).clothing_char;
   const cardOutfitSlots = (s.card_body || {}).outfit_slots || {};
   const cardOutfitText = (s.card_body || {}).outfit_text || '';
-  if (sceneClothing) {
+  if (s._last_clothing_char) {
+    _ln('clothing', s._last_clothing_char + '  [current]');
+  } else if (sceneClothing) {
     _ln('clothing', sceneClothing + '  [scene]');
   } else if (Object.keys(cardOutfitSlots).length > 0) {
     const slotParts = [];
@@ -23892,8 +23973,7 @@ function getDebugInfo(state, events, config, personaState) {
     _ln('clothing', slotParts.join(' | ') + '  [card]');
   } else if (cardOutfitText) {
     _ln('clothing', cardOutfitText + '  [card]');
-  } else if (s._last_clothing_char) {
-    _ln('clothing', s._last_clothing_char + '  [last]');
+
   }
 
   // Location (from scene tracker, seeded or live)
@@ -24091,9 +24171,9 @@ function getDebugInfo(state, events, config, personaState) {
     for (const [sk, sl] of [['date','date'],['time','time'],['location','loc'],['positions','pos'],['last_action','last act']]) {
       if (scene[sk]) _ln('  ' + sl, scene[sk]);
     }
-    if (scene.clothing_char) {
+    if (s._last_clothing_char || scene.clothing_char) {
       const cs = s._clothing_summary_char || '?';
-      _ln('  clothing_char', scene.clothing_char + '  [' + cs + ']');
+      _ln('  clothing_char', (s._last_clothing_char || scene.clothing_char) + '  [' + cs + ']');
     }
     if (scene.clothing_user) _ln('  clothing_user', scene.clothing_user);
   }

@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.30.2",
+  "version": "7.30.3",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13669,6 +13669,107 @@ function _trackClothingProse(state, text, role, name) {
   return true;
 }
 
+// v7.30.3 — OUTFIT QUESTION (Cody 12/23: "DO NOT HARD CODE THINGS, it needs to work just off the prompt language and
+// what the char is wearing"). With a prose-only model the reply never says what is still on, and a phrase list can't
+// follow free prose: on 108 real Euryale replies the phrase tracker saved 58 outfits right, this 97. After the reply
+// is saved the extension sends one short hidden question to the same model; every change it reports must quote the
+// passage, and quotes that aren't there are ignored. The phrase tracker's result stays if the question fails.
+const _OUTFIT_RULE = 'You keep a costume log for a story. Read the passage and log each time a piece of clothing comes off or goes onto the character\'s own body in it. '
+  + 'For each one copy the exact words from the passage that show it happening, then name the piece, then "off" or "on". '
+  + 'Use the name from the wearing list when the piece is in it. When the character ends up naked, log every piece that came off. '
+  + 'When the character puts on something the player hands over, log it "on". '
+  + 'Clothes that are only touched, felt, mentioned, reached for or planned are not logged. Most passages have no changes: then the log is empty.';
+const _outfitPassage = (items, who, said, reply) => who + ' is wearing: ' + (items.join(', ') || 'nothing') + '\n\nPassage:\nPlayer: ' + said + '\n' + who + ': ' + reply;
+const _OUTFIT_EXAMPLES = [
+  [_outfitPassage(['green dress', 'white sandals'], 'Mia', '"Long day?"', 'I nod and smooth my dress over my knees. "You have no idea."'), []],
+  [_outfitPassage(['green dress', 'white sandals'], 'Mia', '*I pass her my scarf* "Here."', 'I kick my sandals under the chair and wind the scarf around my neck.'),
+    [{ words: 'I kick my sandals under the chair', piece: 'white sandals', now: 'off' }, { words: 'wind the scarf around my neck', piece: 'scarf', now: 'on' }]],
+  [_outfitPassage(['wool coat', 'white socks'], 'Theo', '"Is that new?"', 'I tug at my collar, my coat warm around me as your hand slides down my arm. My socks are the only thing keeping my feet warm.'), []],
+  [_outfitPassage(['silk robe', 'slippers'], 'Theo', '"Come here."', 'The robe slides from my shoulders and pools on the floor. I stand there in just my slippers.'),
+    [{ words: 'The robe slides from my shoulders and pools on the floor', piece: 'silk robe', now: 'off' }]],
+];
+const _OUTFIT_SCHEMA = { type: 'object', required: ['log'], properties: { log: { type: 'array', maxItems: 8, items: { type: 'object', required: ['words', 'piece', 'now'],
+  properties: { words: { type: 'string', maxLength: 160 }, piece: { type: 'string', maxLength: 60 }, now: { type: 'string', enum: ['off', 'on'] } } } } } };
+
+// The saved outfit as separate pieces. A piece the question added keeps its own words, whatever it is called.
+function _outfitList(state) {
+  const saved = String((state && state._last_clothing_char) || '').trim();
+  if (!saved || /^\s*(?:completely\s+|fully\s+)?(?:nude|naked|undressed|stripped|none)\s*[.!]?\s*$/i.test(saved)) return [];
+  if (Array.isArray(state._outfit_items) && state._outfit_items.join(', ') === saved) return state._outfit_items.slice();
+  return _clothItems(saved).map(it => it.text);
+}
+const _outfitWords = t => String(t || '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+const _outfitStem = w => w.length > 4 ? w.replace(/(?:ing|ed|es|s)$/, '').replace(/([^aeiou])\1$/, '$1') : w;
+// The quote is in the passage: exactly, or most of its words close together ("drape it" for "draping it"). A quote
+// joined from two places is checked half by half. What someone says out loud is not something that happened.
+function _outfitQuoted(quote, passage) {
+  const t = _outfitWords(String(passage || '').replace(/[“"][^“”"\n]*[”"]/g, ' ')).map(_outfitStem);
+  const near = q => {
+    for (let i = 0; i <= Math.max(0, t.length - q.length); i++) {
+      const part = t.slice(i, i + q.length + 3);
+      if (q.filter(w => part.includes(w)).length >= 0.7 * q.length) return true;
+    }
+    return false;
+  };
+  const halves = String(quote || '').split(/[,.;:!?*…]+|\.{3}/).map(h => _outfitWords(h).map(_outfitStem)).filter(h => h.length > 1);
+  const whole = _outfitWords(quote).map(_outfitStem);
+  return whole.length > 0 && (near(whole) || (halves.length > 1 && halves.every(near)));
+}
+function _outfitSame(a, b) {
+  const x = _outfitWords(a.split(',')[0]).map(w => w.replace(/s$/, '')), y = _outfitWords(b.split(',')[0]).map(w => w.replace(/s$/, ''));
+  return !!(x.length && y.length) && (y.includes(x[x.length - 1]) || x.includes(y[y.length - 1]));
+}
+// A piece put on is one we already know only when nothing about it differs ("boots" / "sturdy boots"), so a
+// "t-shirt" is not the flannel shirt that came off earlier.
+function _outfitKnown(a, b) {
+  const x = _outfitWords(a.split(',')[0]).map(w => w.replace(/s$/, '')), y = _outfitWords(b.split(',')[0]).map(w => w.replace(/s$/, ''));
+  return !!(x.length && y.length) && (x.every(w => y.includes(w)) || y.every(w => x.includes(w)));
+}
+// Taken before the reply is read, so the answer starts from the outfit the reply started with.
+function _outfitAsk(state) {
+  const pf = (typeof globalThis !== 'undefined' && globalThis.XCW_PROFILE) || {};
+  if (!pf.no_form || !_LOCAL_PROSE_MODE || !state || !state._last_clothing_char) return null;
+  return { items: _outfitList(state), stash: (state._prose_clothing_stash || []).slice(), removed: Object.assign({}, state._clothing_removed_char) };
+}
+function replyQuestion({ ask, state, userText, reply }) {
+  if (!ask || !Array.isArray(ask.items) || !String(reply || '').trim()) return null;
+  const who = state._chosen_name || state._card_name || 'The character';
+  const messages = [{ role: 'system', content: _OUTFIT_RULE }];
+  for (const [passage, log] of _OUTFIT_EXAMPLES) messages.push({ role: 'user', content: passage }, { role: 'assistant', content: JSON.stringify({ log }) });
+  messages.push({ role: 'user', content: _outfitPassage(ask.items.map(t => t.split(',')[0]), who, userText || '', reply) });
+  return { messages, schema: _OUTFIT_SCHEMA, maxTokens: 400 };
+}
+function applyAnswer({ ask, state, userText, reply, answer }) {
+  let log;
+  try { log = (typeof answer === 'string' ? JSON.parse(answer) : answer).log; } catch (_) { return null; }
+  if (!ask || !Array.isArray(log)) return null;
+  const passage = (userText || '') + ' ' + (reply || ''), said = _outfitWords(passage).map(w => w.replace(/s$/, ''));
+  const items = ask.items.slice(), stash = ask.stash.slice(), removed = Object.assign({}, ask.removed);
+  for (const c of log) {
+    if (!c || !_outfitQuoted(c.words, passage)) continue;
+    // "I pull my shirt off" in the player's message is the player's shirt.
+    if (c.now === 'off' && /\bmy\b/i.test(c.words) && !_outfitQuoted(c.words, reply)) continue;
+    for (const raw of String(c.piece || '').split(/\s*(?:,|;|\band\b)\s*/)) {
+      const piece = raw.trim().replace(/^(?:my|your|his|her|their|the|a|an|[\w-]+['’]s)\s+/i, ''), head = _outfitWords(piece).pop();
+      if (!head) continue;
+      const at = items.findIndex(t => (c.now === 'on' ? _outfitKnown : _outfitSame)(t, piece));
+      if (c.now === 'off' && at >= 0) {
+        const [gone] = items.splice(at, 1);
+        stash.push(gone); removed[gone] = { zone: '' };
+      } else if (c.now === 'on' && at < 0 && said.includes(head.replace(/s$/, ''))) {
+        const back = stash.findIndex(t => _outfitKnown(t, piece));
+        const text = back >= 0 ? stash.splice(back, 1)[0] : piece;
+        items.push(text); delete removed[text];
+      }
+    }
+  }
+  const next = Object.assign({}, state, { _outfit_items: items, _last_clothing_char: items.join(', ') || 'nude', _clothing_naked_char: !items.length,
+    _prose_clothing_stash: stash, _clothing_removed_char: removed });
+  if (state._scene_tracker) next._scene_tracker = Object.assign({}, state._scene_tracker, { clothing_char: next._last_clothing_char });
+  console.log('[XCW] Outfit (asked): ' + next._last_clothing_char);
+  return next;
+}
+
 function parseSceneTracker(text, rs) {
   if (!text) return null;
   const st = rs.scene_tracker || {};
@@ -19924,6 +20025,7 @@ function handleResponse({assistantText, userText, state, events, config, followU
       state._pill_count = (Number(state._pill_count) || 0) + 1;
     }
   }
+  const _ask = followUp ? null : _outfitAsk(state);   // v7.30.3 — before anything reads the reply
   // Parse scene tracker
   const sceneData = parseSceneTracker(assistantText || '', rs);
   if (sceneData) {
@@ -20176,6 +20278,7 @@ function handleResponse({assistantText, userText, state, events, config, followU
     state: state,
     cleanedText: cleaned !== assistantText ? cleaned : undefined,
     followUp: _fu,
+    ask: sceneData ? null : _ask,
   };
 }
 
@@ -20482,7 +20585,7 @@ function _scrubCovertIntake(messages, name) {
 // Source: ONLY actual user/assistant message text. No engine state.
 // ──────────────────────────────────────────────────────────────────────────────
 
-// Body-catalog terms to scrub from condensed beats AND recent assistant messages.
+// Body-catalog terms to scrub from condensed beats of older messages.
 // These are the phrases models parrot when they see them repeated in context.
 var _BODY_CATALOG_SCRUB_RE = new RegExp([
   '\\bpetite\\b', '\\bC-cup\\b', '\\bD-cup\\b', '\\bDD\\b',
@@ -20492,7 +20595,6 @@ var _BODY_CATALOG_SCRUB_RE = new RegExp([
   '\\baching core\\b', '\\bthrobbing (?:core|void|ache)\\b', '\\bempty (?:core|ache|void)\\b',
   '\\btraitorous\\b', '\\bbody betrays?\\b',
   '\\belectric jolts?\\b', '\\belectric sparks?\\b',
-  '\\btank top\\b', '\\bcargo pants\\b', '\\bboxer briefs?\\b', '\\bcombat boots?\\b',
   '\\bmy core\\b', '\\bin my core\\b', '\\bthrough my core\\b',
   '\\b(?:my |the )?(?:C-cup |heavy |bouncing )?breasts?\\b',
   '\\bnipples?\\b', '\\bcervix\\b',
@@ -20652,33 +20754,6 @@ function _condenseOlderMessages(olderMessages, charName, maxChars) {
   }
 
   return lines.join('\n');
-}
-
-/**
- * Scrub body-catalog terms from recent assistant messages.
- * Preserves dialogue and action prose, removes repeated anatomy.
- * @param {Array} recentMessages - the last N messages kept intact
- * @returns {Array} messages with assistant content scrubbed
- */
-function _scrubRecentAssistant(recentMessages) {
-  if (!recentMessages || recentMessages.length === 0) return recentMessages;
-
-  var out = [];
-  for (var i = 0; i < recentMessages.length; i++) {
-    var msg = recentMessages[i];
-    if (msg && msg.role === 'assistant' && msg.content) {
-      var scrubbed = _bodyScrub(msg.content);
-      if (scrubbed !== msg.content) {
-        var copy = {};
-        for (var k in msg) { if (msg.hasOwnProperty(k)) copy[k] = msg[k]; }
-        copy.content = scrubbed;
-        out.push(copy);
-        continue;
-      }
-    }
-    out.push(msg);
-  }
-  return out;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -22113,8 +22188,9 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
     ? _condenseOlderMessages(_olderMsgs, name, 1600)
     : '';
 
-  // Scrub body-catalog echoing from recent assistant messages
-  var _scrubbedRecent = _scrubRecentAssistant(_recentMsgs);
+  // v7.30.3 — the recent story goes to the model as written. A fixed word list used to be cut out of it
+  // ("cargo pants", "boxer briefs", "breasts"…), leaving holes and hiding the character's own clothes (Cody 12/23).
+  var _scrubbedRecent = _recentMsgs;
 
   console.log('[CONDENSER] older=' + _olderMsgs.length + ' recent=' + _recentMsgs.length +
     ' summary=' + _condensedSummary.length + 'ch scrubbedRecent=' + _scrubbedRecent.length);
@@ -23001,7 +23077,7 @@ function _localizeResult(res, state, rs) {
       var _cn = res.name || state._chosen_name || state._card_name || 'The character';
       res.inject = (res.inject || []).concat([{ position: 'after_last_user', text: /^\s*(?:completely\s+|fully\s+)?(?:nude|naked|undressed|stripped)\s*[.!]?\s*$/i.test(_cl)
         ? _cn + ' is naked: no clothing at all.'
-        : _cn + ' is wearing only: ' + _clothItems(_cl).map(function (it) { return it.text; }).join('; ') + '. Nothing else is on ' + _cn + '; never add other clothing.' }]);
+        : _cn + ' is wearing only: ' + _outfitList(state).join('; ') + '. Nothing else is on ' + _cn + '; never add other clothing.' }]);
     }
     // v7.24.4 — the turn right after a transformation (first send or a swipe of it): say plainly that the
     // change is over, so a small model neither restarts it nor keeps it going (Cody 12/18, Anubis-Mini).
@@ -24401,6 +24477,8 @@ export default {
     },
     processTurn,
     handleResponse,
+    replyQuestion,
+    applyAnswer,
     getSettingsHtml,
     onSettingsRendered,
     getDebugInfo,

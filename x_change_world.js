@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.31.0",
+  "version": "7.32.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -13799,33 +13799,6 @@ function _outfitFullName(piece, passage) {
   }
   return choices.size === 1 ? [...choices][0] : '';
 }
-// Words of the pieces the note says are still on: "keeps her boots", "the panties, socks and choker are still on".
-// Read outward from the word itself, over the character's own pieces only, so "drops her coat but keeps her boots" keeps the boots.
-function _outfitStays(note, items) {
-  const one = w => w.replace(/s$/, ''), own = new Set(items.flatMap(t => _outfitWords(t.split(',')[0]).map(one))), stays = new Set();
-  const glue = /^(?:the|a|an|his|her|their|its|my|your|and|or|both|all|also|is|are|be|has|have|having|wearing|wears|in|with)$/;
-  for (const part of String(note).normalize('NFC').toLowerCase().split(/[.;:!?]+/)) {
-    const w = part.match(/,|[\p{L}\p{M}\p{N}'’-]+/gu) || [];
-    w.forEach((x, i) => {
-      if (!/^(?:still|stays?|staying|remains?|remaining|keeps?|keeping)$/.test(x) || /^(?:not|no|never|longer|cannot|.*n['’]t)$/.test(w[i - 1] || '')) return;
-      const item = k => k >= 0 && k < w.length && _outfitWords(w[k]).some(y => own.has(one(y)));
-      const walk = (step, comma) => {
-        const got = [];
-        for (let k = i + step; k >= 0 && k < w.length; k += step) {
-          if (item(k)) got.push(..._outfitWords(w[k]).map(one));
-          else if (w[k] === ',') { if (!comma(got, k)) break; }
-          else if (/^(?:only|just)$/.test(w[k]) && step > 0) continue;
-          else if (!glue.test(w[k]) && !(step > 0 && item(k + 1))) break;
-        }
-        return got;
-      };
-      const ahead = walk(1, got => got.length > 0);
-      // Backwards a comma only joins a list that has its "and".
-      (ahead.length ? ahead : walk(-1, (got, k) => got.length > 0 && w.slice(k, i).includes('and'))).forEach(y => stays.add(y));
-    });
-  }
-  return stays;
-}
 function applyAnswer({ ask, state, answers, userText, reply }) {
   if (!ask || !Array.isArray(ask.items) || !Array.isArray(answers) || !answers.length) return null;
   const note = _outfitNote(answers[0]), said = _outfitWords(note).map(w => w.replace(/s$/, ''));
@@ -13845,12 +13818,11 @@ function applyAnswer({ ask, state, answers, userText, reply }) {
   const items = [], stash = ask.stash.slice(), removed = Object.assign({}, ask.removed);
   // "left in only her boots": a piece the note doesn't name is gone too.
   const allLeft = rest && /\b(?:left|leaving|wears|wearing|has on)\b[^.;]*\b(?:just|only|nothing but|naked|nude|bare)\b|\bonly (?:wears|wearing|has on)\b/i.test(note) && !/\b(?:rest|others?|remain|stays?|still)\b/i.test(note);
-  const stays = _outfitStays(note, ask.items);
   for (const t of ask.items) {
-    // Only what the note itself speaks of can come off, and never what it says is still on.
+    // Only what the note itself speaks of can come off.
     const own = _outfitWords(t.split(',')[0]).map(w => w.replace(/s$/, ''));   // "lacy bra underneath" is named by "lacy bra"
     const named = mentions(t) || own.filter(w => said.includes(w)).length > own.length / 2;
-    if ((named || rest ? sorted.off.includes(t.split(',')[0].trim()) || (allLeft && !named) : false) && !stays.has(head(t))) { stash.push(t); removed[t] = { zone: '' }; }
+    if ((named || rest ? sorted.off.includes(t.split(',')[0].trim()) || (allLeft && !named) : false)) { stash.push(t); removed[t] = { zone: '' }; }
     else items.push(t);
   }
   const passage = String(userText || '') + '\n' + String(reply || '');

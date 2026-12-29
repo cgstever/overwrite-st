@@ -5,7 +5,7 @@
 const LORE_DATA = 
 {
   "name": "X-Change World (Full Mechanics)",
-  "version": "7.33.0",
+  "version": "7.34.0",
   "versionUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/version.json",
   "sourceUrl": "https://raw.githubusercontent.com/cgstever/overwrite-st/main/x_change_world.js",
   "schema_version": 1,
@@ -7360,7 +7360,8 @@ function _affirmedIntake(text, who) {
     const p = part.replace(/’/g, "'");
     const open = /\?\s*$/.test(p)
       || new RegExp("\\b(?:not|never|no|\\w+n'?t|dont|doesnt|wont|cant|didnt|refus\\w*|declin\\w*|without|instead of|before you|if|unless|until|when|whether|maybe|might|may|can|could|would|should|will|'ll|going to|gonna|want(?:s|ed)?(?: \\w+)? to|need(?:s)? to|have to|has to|about to|tr(?:y|ies|ied|ying) to|ask\\w*|wonder\\w*|think\\w*|pretend\\w*|imagin\\w*)\\b[^.!?;,]*?\\b" + verb + '\\b', 'i').test(p)
-      || new RegExp('\\b' + verb + '\\b[^.!?;,]*\\b(?:later|tomorrow|tonight|some other time|another time|when you|once you|whenever|if you want)\\b', 'i').test(p);
+      || new RegExp('\\b' + verb + '\\b[^.!?;,]*\\b(?:later|tomorrow|tonight|some other time|another time|when you|once you|whenever|if you want)\\b', 'i').test(p)
+      || new RegExp("\\bI(?:'ve)?\\s+(?:(?:usually|always|often|normally|sometimes|only)\\s+)?" + verb + '\\b[^.!?;,]*\\b(?:every|each|daily|nightly|all the time|most (?:days|nights|evenings)|before bed|for years|on (?:long|bad) days)\\b', 'i').test(p) || new RegExp('\\bI\\s+(?:usually|always|often|normally|sometimes)\\s+' + verb + '\\b', 'i').test(p);
     const blank = m => '–'.repeat(m.length);
     if (open) return part.replace(each, blank);
     return part.replace(each, (m, at) => {
@@ -7394,7 +7395,11 @@ function detectPillIntakeVerb(text, engine) {
   if (!re.test(text)) return false;
   engine.setFlag('pill_intake_verb_seen', { ttl: 1 });
   const fp = new RegExp("\\bI(?:'ll|'m|'ve| will| am| just| ?gonna)?\\s+(?:[a-z]+\\s+)?(?:"+INTAKE_VERBS.join('|')+")\\b",'i');
-  if (fp.test(text)) engine.setFlag('pill_intake_first_person', { ttl: 1 });
+  const mine = fp.exec(text);
+  if (mine) {   // the same signs findPillIngest goes by: handing it over, or "her", means the character takes it
+    const end = mine.index + mine[0].length, near = text.slice(Math.max(0, end - 60), end), after = text.slice(end, end + 40);
+    if (!/\b(?:they|them|him|her|he|she|their|there)\b/i.test(near + ' ' + after) && !/\b(?:watch|give|hand|force|push|place|put|slip|drop|press|feed)\b/i.test(near)) engine.setFlag('pill_intake_first_person', { ttl: 1 });
+  }
   return true;
 }
 // v7.7.29 — reverted v7.7.28's split: laced/spiked are bare-match covert again,
@@ -14924,7 +14929,7 @@ function _engineDecideOutfit({ state, charName, userText, lastReply, personaStat
     } else if (response === 'not_now') {
       planLine = 'When this reply starts: ' + who + ' declines for now because of where they are; ' + who + '\'s clothes stay on (' + (nextItems.join(', ') || 'nude') + ').';
     } else if (response === 'absent') {
-      planLine = 'When this reply starts: ' + who + ' is not wearing that item; do not invent or remove a substitute garment.';
+      planLine = 'When this reply starts, ' + (items.length ? who + ' has on only: ' + items.join('; ') + '.' : who + ' is completely naked, nothing on at all.') + _barePlaces(items) + ' ' + who + ' is not wearing the piece the last message is about; do not invent or remove a substitute garment.';
     } else {
       planLine = undefined;
     }
@@ -15171,6 +15176,7 @@ function _engineDecideOutfit({ state, charName, userText, lastReply, personaStat
       if (hasPhysicalRemove && cSpans.length > 0) {
         for (const sp of cSpans) {
           if (sp.wornHits.length) sp.wornHits.forEach(i => completedOff.add(i));
+          else if (new RegExp('\\b(?:an?|some|another|my|one of my|a clean|a spare)\\s+(?:\\w+\\s+){0,2}?' + String(sp.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(t)) continue;   // "i pull a warm bathrobe out of the dryer": brought, not taken off
           else sawAbsent = true;
         }
         activeAct = 'off';
@@ -22766,10 +22772,10 @@ function _compressTurnLog(assistantText, userText, state, events) {
 // v7.33.0 — does the character take the offered pill in the reply? Read in the ways models put it.
 // `planned`: the decision before this reply was to take it.
 // The swallower must be the speaker, the thing must be the pill, and it must stay down.
-function _takesPill(text, name, planned) {
+function _takesPill(text, name, planned, said) {
   text = _inches(text);
   const told = String(text || '').replace(/“[^”]*”|"[^"]*"/g, ' ').replace(/[’]/g, "'"), me = String(name || '').trim().split(/\s+/)[0].toLowerCase(), first = /\bI\b/.test(told);
-  const item = '(?:pill|capsule|tablet|dose)', the = 'the\\s+(?:[a-z-]+\\s+){0,4}?' + item + '\\b(?![-]|\\s+(?:bottle|case|box|packet|container|cup))', pill = '(?:it\\b|this\\b|that\\b|' + the + ')', named = new RegExp('\\b' + item + '\\b(?![-]|\\s+(?:bottle|case|box|packet|container))', 'i').test(told);
+  const alias = (String(said || '').toLowerCase().match(/\b(?:relaxer|relaxant|vitamin|painkiller|aspirin|supplement|med|meds|medicine|medication|candy|mint|gummy)\b/g) || []), item = '(?:pill|capsule|tablet|dose' + alias.map(w => '|' + w).join('') + ')', the = 'the\\s+(?:[a-z-]+\\s+){0,4}?' + item + '\\b(?![-]|\\s+(?:bottle|case|box|packet|container|cup))', pill = '(?:it\\b|this\\b|that\\b|' + the + ')', now = new RegExp('\\b' + item + 's?\\b', 'i').test(String(said || '')), named = now || new RegExp('\\b' + item + '\\b(?![-]|\\s+(?:bottle|case|box|packet|container))', 'i').test(told);   // `now`: the player offers it in this very message
   // not taken after all: spat out, taken out again, hidden, pocketed, still in the hand, left lying
   if (/\b(?:spit|spits|spat|spitting)\b[^.!?\n]{0,25}\b(?:it|pill|out)\b|\bhid(?:e|es|ing)?\b[^.!?\n]{0,20}\b(?:it|pill)\b|\b(?:take|took|pull|fish|pluck)\w*\s+(?:it|the pill)\s+(?:back\s+|right\s+)?out\b/i.test(told)
     || /\b(?:put|slip|tuck|drop|shov|stuff|pocket)\w*\s+(?:it|the\s+(?:\w+\s+)?pill)\s+(?:in|into)\s+(?:my|his|her|their|the|a)\s+(?:\w+\s+)?(?:pocket|drawer|purse|bag|bra|sleeve)\b/i.test(told)
@@ -22786,6 +22792,8 @@ function _takesPill(text, name, planned) {
   const idiom = /\b(?:almost\s+)?(?:don't|didn't|not|never|without)\s+(?:even\s+|really\s+)?(?:think(?:ing)?\s+twice|hesitat\w*|wait\w*|blink\w*|ask\w*|question\w*)\b|\b(?:pauses?|paused|hesitates?|hesitated|considers?|considered|thinks?|thought|waits?|waited)\b(?:\s+(?:it|this|about it))?(?:\s+(?:briefly|a (?:moment|second|beat)|for (?:a|one) (?:moment|second|beat|breath|long moment)))?\s+before\b/gi;
   // "I take the pill with a small sip of water" (with the glass of water: both are only picked up)
   const sip = new RegExp('\\b(?:tak(?:es?|ing)|took)\\s+' + pill + '\\s+with\\s+(?:an?|one|some|the)\\s+(?:[a-z]+\\s+){0,3}?(?:sip|gulp|swig|mouthful)\\b(?:\\s+of\\s+\\w+)?', 'i'), habit = /\b(?:usually|always|often|used to|normally|every (?:day|morning|night|time)|sometimes)\b/i;
+  const pop = new RegExp('\\bpop(?:s|ped|ping)?\\s+' + pill + '(?=\\s*(?:$|[,.!;—–]|(?:dry|anyway|in|whole|down|back|quick\\w*|fast|without|before|and|like)\\b))(?!\\s+(?:back|down|in)\\s+(?:in|into|on|onto)\\s+(?:the|my|his|her|its)\\s+(?:\\w+\\s+)?(?:bottle|case|box|packet|pocket|bag|hand|palm|table|counter))', 'i');
+  const back = new RegExp('\\b(?:toss(?:es|ed|ing)?|throw(?:s|ing)?|threw|knock(?:s|ed|ing)?|tip(?:s|ped|ping)?)\\s+' + pill + '\\s+back\\b[^.!?]{0,40}\\bswallow(?:s|ed|ing)?\\b(?!\\s+(?:my|his|her)\\b)', 'i');
   const bare = /\bswallow(?:s|ed|ing)?\b(?:\s+(?:fast|quick|quickly|easily|obediently|dutifully|eagerly|slowly|carefully|anyway|at once))?(?=\s*(?:$|[,—–.!]|(?:and|as|before|with|while|down|once|without|obediently|anyway)\b))/i;
   // told from the pill's side: "the pill slides down my throat", "I swallow hard, and the pill slides down with a bitter taste"
   const slides = new RegExp(the + '\\s+(?:\\w+ly\\s+)?(?:slid\\w*|slips?|slipped|goes|went|drops?|dropped|falls?|fell|lands?|landed|hits?|disappears?|disappeared|vanish\\w*|dissolv\\w*|melts?|melted|scrap\\w*)\\s+(?:\\w+ly\\s+)?(?:down|on|onto|past|into|in|against)?\\s*(?:the\\s+back\\s+of\\s+)?(?:(my|his|her|their)\\s+)?(?:throat|tongue|mouth|lips)\\b', 'i');
@@ -22797,15 +22805,16 @@ function _takesPill(text, name, planned) {
     // "popping it into my mouth - like candy or something?": the question comes after the deed
     if (line.endsWith('?') && !/^\W*(?:do|does|did|should|shall|can|could|would|will|is|are|am|was|what|why|how)\b/i.test(line)) line = line.replace(/\s*[—–][^—–]*\?$/, '');
     if (line.endsWith('?') || /\byour\s+(?:mouth|tongue|throat)\b/i.test(line)) continue;
-    for (const rx of [into, gulp, wash, dry, slides, goes, toss, sip, bare]) {
+    for (const rx of [into, gulp, wash, dry, slides, goes, toss, back, pop, sip, bare]) {
       const m = rx.exec(line);
       if (!m) continue;
-      const before = line.slice(0, m.index), thing = /\bit$/i.test(m[0]) || (rx === into || rx === toss) && /\sit\s/i.test(m[0]);
-      if (!mine(before) || hedge.test((before + m[0]).replace(idiom, ' ')) || after.test(line.slice(m.index + m[0].length))) continue;
+      const before = line.slice(0, m.index), thing = /\bit$/i.test(m[0]) || (rx === into || rx === toss || rx === back) && /\sit\s/i.test(m[0]);
+      if (!mine(before) || hedge.test((before.replace(/^.*,\s+(?:(?:and|but|so|yet)(?:\s+then)?|then)\s/i, ' ') + m[0]).replace(idiom, ' ')) || after.test(line.slice(m.index + m[0].length))) continue;
       if ((rx === into || rx === slides) && m[1] && first && !/^my$/i.test(m[1])) continue;   // whose mouth
       if (rx === sip && habit.test(line)) continue;
       if (rx === bare && !(planned && named) || rx === dry && !(planned || named)) continue;
-      if (thing && (!planned || rx === toss)) {   // which "it"
+      if (rx === pop && !named) continue;
+      if (thing && (!planned || rx === toss || rx === back)) {   // which "it"
         if (/\b(?:water|coffee|tea|beer|juice|drink|soda|wine|bite|food|sandwich)\b/i.test(before)) continue;
         if (!named && !(rx === gulp ? /(?:^|\s)(?:I|[A-Z][\p{L}'-]+)\s+(?:[a-z]+(?:ly)?\s+)?$/u.test(before) : /\bswallow/i.test(line) || /\bpop/i.test(m[0]))) continue;
       }
@@ -22897,70 +22906,113 @@ function _unleaked(text, told, state) {
 
 // v7.33.0 — THE REPLY COUNTS TOO. What the character takes off or puts on in the reply, clause by clause: an act (off / on), its piece,
 // and who does it. Talk, wishes, plans and beginnings don't count. Pieces the engine decided on the player's line stay as decided.
-const _RR_G = 'overshirt|undershirt|sweatshirt|nightshirt|t-?shirt|shirt|tee|tank ?top|crop ?top|tube ?top|halter ?top|tanktop|tank|top|blouse|jersey|camisole|cami|halter|vest|sweater|turtleneck|hoodie|cardigan|jumper|pullover|flannel|henley|polo|tunic|corset|bustier|bodice|jacket|parka|raincoat|coat|blazer|cloak|cape|sundress|dress|gown|bathrobe|robe|kimono|jumpsuit|romper|bodysuit|onesie|leotard|uniform|costume|nightgown|nightie|swimsuit|swim ?trunks|trunks|bikini(?: top| bottoms?)?|yoga pants|sweatpants|sweats|pants|jeans|trousers|slacks|chinos|joggers|shorts|mini-?skirt|skirt|leggings|bottoms|pajamas|pyjamas|pjs|overalls|bralette|sports bra|bra|binder|panties|panty|thong|boxer[- ]briefs|briefs|boxers|g-?string|jockstrap|underwear|undies|lingerie|stockings|knee-highs|thigh-highs|tights|pantyhose|fishnets|socks?|garter belt|shoes?|boots?|sneakers?|trainers|high heels|heels?|pumps|flats|sandals?|slippers?|loafers|flip-flops|choker|collar|necklace|earrings|bracelet|watch|glasses|goggles|gloves?|mittens|belt|tie|scarf|hat|cap|beanie|headband|apron|harness|towel|blanket|suit|slip|teddy|babydoll|button-?up|button-?down|sleeping bag|cage'.split('|').sort((a, b) => b.length - a.length).join('|');
-const _RR_ALL = '(?:clothes|clothing|outfit|garments|things|layers|everything|rest of (?:my|the|his|her) (?:clothes|clothing|outfit))';
+const _RR_G = 'overshirt|undershirt|sweatshirt|nightshirt|t-?shirt|shirt|tee|tank ?top|crop ?top|tube ?top|halter ?top|tanktop|tank|top|blouse|jersey|camisole|cami|halter|vest|sweater|turtleneck|hoodie|cardigan|jumper|pullover|flannel|henley|polo|tunic|corset|bustier|bodice|jacket|parka|raincoat|coat|blazer|cloak|cape|sundress|dress|gown|bathrobe|robe|kimono|jumpsuit|romper|bodysuit|onesie|leotard|uniform|costume|nightgown|nightie|swimsuit|swim ?trunks|trunks|bikini(?: top| bottoms?)?|yoga pants|sweatpants|sweats|pants|jeans|trousers|slacks|chinos|joggers|shorts|mini-?skirt|skirt|leggings|bottoms|pajamas|pyjamas|pjs|overalls|bralette|sports bra|bra|binder|panties|panty|thong|boxer[- ]briefs|briefs|boxers|g-?string|jockstrap|underwear|undies|lingerie|stockings|knee-highs|thigh-highs|tights|pantyhose|fishnets|socks?|garter belt|shoes?|boots?|sneakers?|trainers|high heels|heels?|pumps|flats|sandals?|slippers?|loafers|flip-flops|choker|collar|necklace|earrings|bracelet|watch|glasses|goggles|gloves?|mittens|belt|tie|scarf|hat|cap|beanie|headband|apron|harness|towel|blanket|suit|slip|teddy|babydoll|button-?up|button-?down|sleeping bag|cage|armou?r|breastplate|gauntlets?|greaves|breeches|loincloth|smallclothes|undergarments|scrubs|scrub top|scrub pants|clogs|mules|corset top|wrap dress|cover-up'.split('|').sort((a, b) => b.length - a.length).join('|');
+const _RR_ALL = '(?:clothes|clothing|outfit|garments|things|layers|everything|rest of (?:my|the|his|her) (?:clothes|clothing|outfit))(?<!other clothes|other clothing|other outfit|other garments|other things)';
 const _RR_VERB = (() => {
   const m = { took: 'take', taken: 'take', slid: 'slide', threw: 'throw', thrown: 'throw', tore: 'tear', torn: 'tear', undid: 'undo', undone: 'undo', got: 'get', wore: 'wear', lost: 'lose', flung: 'fling', hung: 'hang', fell: 'fall', fallen: 'fall', drew: 'draw', wound: 'wind', shook: 'shake', held: 'hold', kept: 'keep', left: 'leave', swam: 'swim', came: 'come', gone: 'go', goes: 'go', went: 'go' };
-  for (const v of 'pull peel tug yank slide slip kick toe unlace unbutton unhook unclasp unzip unfasten untie undo take strip shrug shimmy wriggle wiggle squirm step toss throw drop let push shove remove shed discard ditch lift hoist rip tear roll drag work ease fling set wrap drape wear tie button zip lose get whip draw climb squeeze change swap dress fasten buckle loop wind don doff fall pool puddle flutter land hit come go switch unwrap unwind snatch swim shake hang fold leave'.split(' ')) {
-    const e = v.endsWith('e') ? v.slice(0, -1) : v, d = /^(?:tug|slip|strip|step|drop|rip|drag|unzip|zip|shed|get|set|let|wrap|unwrap|whip|swap|hit|swim)$/.test(v) ? v + v.at(-1) : e, y = v === 'untie' ? 'unty' : v === 'tie' ? 'ty' : d;
+  for (const v of 'pull peel tug yank slide slip kick toe unlace unbutton unhook unclasp unclip unsnap unstrap join unzip unfasten untie undo take strip shrug shimmy wriggle wiggle squirm step toss throw drop let push shove remove shed discard ditch lift hoist rip tear roll drag work ease fling set wrap drape wear tie button zip lose get whip draw climb squeeze change swap dress fasten buckle loop wind don doff fall pool puddle flutter land hit come go switch unwrap unwind snatch swim shake hang fold leave'.split(' ')) {
+    const e = v.endsWith('e') ? v.slice(0, -1) : v, d = /^(?:shrug|don|tug|slip|strip|step|drop|rip|drag|unzip|zip|shed|get|set|let|wrap|unwrap|whip|swap|hit|swim)$/.test(v) ? v + v.at(-1) : e, y = v === 'untie' ? 'unty' : v === 'tie' ? 'ty' : d;
     m[y + 'ing'] = v; m[d + 'ed'] = v; m[/(?:s|sh|ch|x|z|o)$/.test(v) ? v + 'es' : v + 's'] = v;
   }
   m.putting = 'put'; m.puts = 'put'; m.toeing = 'toe'; m.toed = 'toe';
   return m;
 })();
-const _RR_NOT = /\b(?:not|never|nor|neither|\w+n't|cannot|refus\w*|imagin\w*|pictur\w*|dream\w*|daydream\w*|visuali[sz]\w*|envision\w*|fantasi\w*|as if|as though|want\w*|wish\w*|could|would|might|may|should|will|shall|going to|gonna|about to|threaten\w*|consider\w*|think\w*|thought|if|unless|almost|nearly|hesitate|instead of|rather than|pretend\w*|remember\w*|earlier|yesterday|used to|try|tries|trying|tried|ready to|tempt\w*|resist\w*|urge|itch\w*|debat\w*|wonder\w*|offer\w*|ask\w*|expect\w*|supposed|need\w*|demand\w*|order\w*|how to|to be|half-?way|halfway|stay\w*|still on|keep\w*|scream\w*|beg|begs|begged|begging|plead\w*|pray\w*|hop(?:e|es|ed|ing)|long(?:s|ed|ing)? (?:for|to)|desperate\w* to|dar(?:e|es|ed|ing)|for (?:him|you|her|cody|someone) to|let (?:him|you|cody) \w+|make (?:him|you|cody))\b/;
+const _RR_NOT = /\b(?:nothing (?:else |more )?(?:left |leave )?to|not|never|nor|neither|\w+n't|cannot|refus\w*|imagin\w*|pictur\w*|dream\w*|daydream\w*|visuali[sz]\w*|envision\w*|fantasi\w*|as if|as though|want\w*|wish\w*|could|would|might|may|should|will|shall|going to|gonna|about to|threaten\w*|consider\w*|think\w*|thought|if|unless|almost|nearly|hesitate|instead of|rather than|pretend\w*|remember\w*|earlier|yesterday|used to|try|tries|trying|tried|ready to|tempt\w*|resist\w*|urge|itch\w*|debat\w*|wonder\w*|offer\w*|ask\w*|expect\w*|supposed|need\w*|demand\w*|order\w*|how to|to be|half-?way|halfway|stay\w*|still on|keep\w*|scream\w*|beg|begs|begged|begging|plead\w*|pray\w*|hop(?:e|es|ed|ing)|long(?:s|ed|ing)? (?:for|to)|desperate\w* to|dar(?:e|es|ed|ing)|for (?:him|you|her|cody|someone) to|let (?:him|you|cody) \w+|make (?:him|you|cody))\b/;
 const _RR_OTHER = /^(?:(?:and|then|but|so|across the \w+|behind \w+|nearby|outside|suddenly),? )*(?:(?:some|a|an|the|my|your|his|her|one|another|this|that|two|other|every) (?:[\w'-]+ ){0,3}?(?:guys?|man|men|woman|women|girls?|boys?|sister|brother|mother|mom|father|dad|friends?|roommates?|neighbou?rs?|strangers?|boss|coworkers?|colleagues?|customers?|waiter|waitress|bartender|barista|nurse|doctor|teacher|couple|crowd|people|person|dancer|model|kid|cousin|aunt|uncle|wife|husband|girlfriend|boyfriend|ex|driver|clerk|guard|passer-?by|lady|dude)|someone|somebody|everyone|everybody|nobody|no one|others?|people|they)\b(?! (?:is|are|was|were) (?:watching|looking|staring))(?![^.!?;]*\bi (?:pull|peel|slip|take|kick|strip|shrug|tug|put|slide|step|remove|drop)\w*\b)/;
 // a piece of the reply -> its acts: {act:'off'|'on', what:[phrases], swap}
-function _replyActs(text, name) {
-  let t = String(text || '').split(/<scene_state\b|\[SCENE_STATE\]/i)[0].replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ').replace(/[’‘]/g, "'").replace(/["“][^"”\n]*["”]/g, ' ; ').replace(/["“][^"”\n]*$/gm, ' ; ').replace(/[*_]+/g, ' ');
-  const first = String(name || '').trim().split(/\s+/)[0].toLowerCase(), own = (t.match(/\b(?:I|my|me|I'm)\b/g) || []).length > 1, acts = [];
+const _RR_CLOTH = 'denim|lace|silk|satin|velvet|leather|cotton|wool|spandex|latex|mesh|chiffon|flannel|fleece|sequins?|terrycloth|linen|cashmere|nylon|fishnet|suede|fur|tweed|lycra';
+const _RR_PLURAL = /(?:s|sweats|clothes)$/, _RR_ONE = /^(?:dress|sundress|wrap dress|bra|sports bra|glasses|overalls|harness|jeans)$/;
+// words for a thing that is no piece of clothing: "it" after one of these is that thing
+const _RR_THING = 'strand|lock|wool|denim|lace|silk|leather|sequins|zipper|strap|straps|glass|cup|mug|bottle|drink|water|tea|coffee|wine|microphone|mic|phone|pill|capsule|tablet|cigarette|lighter|keys?|bag|purse|wallet|book|remote|plate|bowl|fork|spoon|knife|pan|pot|door|chair|stool|cushion|pillow|hanger|receipt|paper|note|list|card|bill|cash|money|eyes?|gaze|stare|look|hands?|fingers?|thumbs?|palms?|wrists?|arms?|elbows?|shoulders?|head|chin|jaw|lips?|mouth|tongue|hair|ponytail|voice|breath|legs?|knees?|thighs?|hips?|feet|foot|toes?|chest|breasts?|tits|belly|stomach|back|silence|moment|word|words|question|smile|smirk|laugh|sigh';
+const _RR_PROP = /\b(?:strand|wool|denim|lace|silk|leather|sequins|glass|cup|mug|bottle|drink|water|tea|coffee|wine|microphone|mic|phone|pill|capsule|tablet|cigarette|lighter|keys?|bag|purse|wallet|book|remote|plate|bowl|fork|spoon|knife|pan|pot|hanger|receipt|paper|card|bill|cash|money)$/;
+const _RR_THINGS = new RegExp("(?:^|\\s)(?:(on|in|into|onto|off|over|around|against|to|at|of|from|with|under|beneath|behind|between|across|near|by|for|through|about|along|toward|towards|past|down|up|like|above|below|beside|inside) )?(?:my|the|his|her|a|an|your|both|one) (?:[\\w'-]+ ){0,3}?(?:" + _RR_THING + ')\\b', 'g');
+function _replyActs(text, name, pieces) {
+  let t = String(text || '').split(/<scene_state\b|\[SCENE_STATE\]/i)[0].replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ').replace(/[’‘]/g, "'").replace(/([.!?]|[.!?]["”])(?=[A-Z][a-z']* )/g, '$1 ').replace(/["“][^"”\n]*["”]/g, ' ; ').replace(/["“][^"”\n]*$/gm, ' ; ').replace(/[*_]+/g, ' ');
+  const first = String(name || '').trim().split(/\s+/)[0].toLowerCase(), own = (t.match(/\b(?:I|my|me|I'm)\b/g) || []).length > 1, acts = []; let done = null, si = 0;
   t = t.toLowerCase().replace(/\bi'm\b/g, 'i').replace(/\bi've\b/g, 'i').replace(/\bi'll\b/g, 'i will').replace(/-(?=(?:up|down|highs?|flops|string|shirt)\b)/g, '-');
+  t = t.replace(/\b(booth|bed|chair|couch|sofa|car|room|bathroom|kitchen|hall|hallway|door|doorway|floor|counter|table|shower|bath|tub|mirror|light|air|water|stage|bar|house|wall|window|seat|cushions?|elevator|cabin|tent|pool|stairs?),(?= )/g, '$1 ;').replace(/\b(?:folded|discarded|clean|spare|scattered) (?=(?:\w+ )?(?:clothes|clothing|laundry|outfit|garments|things)\b)/g, 'other ');
   if (!own) { if (first) t = t.replace(new RegExp('\\b' + first.replace(/[^\p{L}\p{N}]/gu, '') + "(?:'s)?\\b", 'gu'), w => w.endsWith("'s") ? 'my' : 'i'); t = t.replace(/\bher\b(?= (?:in|with|to|at|on|off|into|by|and|as|from|out|back|naked|nude|bare|standing|completely|fully|down|again|like|while|when)\b)/g, 'me').replace(/\b(?:his|her|their)\b(?= \w)/g, 'my').replace(/\b(?:he|she)\b/g, 'i').replace(/\b(?:him|her|himself|herself)\b/g, 'me'); }
-  const G = new RegExp("(?:\\b(my|your|his|her|their|the|a|an|this|that|these|those|one|both|\\w+'s)\\s+)?\\b((?:(?!(?:and|or|of|off|on|in|into|to|up|down|over|from|with|at|my|your|his|her|the|a|an|i|you|it|them|then|out|is|are|was|were|back|around|under|beneath|through|as|by|for|that|which|this|" + Object.keys(_RR_VERB).join('|') + '|' + [...new Set(Object.values(_RR_VERB))].join('|') + ")\\b)[\\w'-]+,?\\s+){0,4}?)((?:(?:" + _RR_G + ")\\s+)*(?:" + _RR_G + "))\\b(?!\\s+(?:strap|hem|collar|zipper|band|button|pocket|sleeve|waistband|fabric|lace)s?\\b)", 'g');
+  // "the denim", "the sequins": the one piece of this chat made of it. "the chestpiece": the armor
+  t = t.replace(/\b(?:the rest of the way|all the way) (?=off|down|out|on\b)/g, '').replace(/\b(?:up and off|down and off|off and away)\b/g, 'off')
+    .replace(/,? with (?:just )?(?:my|the) (?:[\w-]+ ){1,3}(?:still |left )?on(?= *(?:[,.;!]|just\b|and\b|because\b|$))/gm, '').replace(/\bup and over\b(?! (?:my|the|his) )/g, 'over my head').replace(/\b(?:up|off) and over (?=my head)/g, 'over ')
+    .replace(/\b(the|my|his|her) (?:scuffed|old|new|other|wet|dry|\w+ed) ones\b/g, 'them').replace(/\b(?:the|this|that) (?:\w+ )?thing(?= (?:up|on|off|over|and|down)\b|[,.;!]|$)/gm, 'it');
+  if (pieces) {
+    const all = [...new Set(pieces.on.concat(pieces.offer))], armor = pieces.on.concat(pieces.off || []).find(p => /\barmou?r\b/i.test(p.split(',')[0]));
+    if (!armor) t = t.replace(/\barmou?r\b/g, 'shield');
+    t = t.replace(/\b(?:like|as) (?:an? |my |some )?(?:\w+ )?(?:armou?r|cloak|blanket|glove|costume|uniform|suit|robe|cape|scarf|collar|belt|mask|cage|crown)\b/g, 'so');
+    if (armor) t = t.replace(/\b(?:chest ?piece|breastplate|chest ?plate|cuirass|plates)\b/g, 'armor');
+    t = t.replace(new RegExp("\\b(the|my|that|this|those) ((?:(?:gold|black|white|red|pink|blue|green|gr[ae]y|purple|thin|soft|heavy|damp|wet|tight|cool|warm|stiff|scratchy|snug|smooth|sheer|flimsy|delicate|worn|rough|thick|loose) ){0,3})(" + _RR_CLOTH + ")\\b(?!'s|-)(?! (?:(?!and|or|with|but|then)\\w+ )?(?:" + _RR_G + ")\\b)(?! (?:of|waistband|strap|hem|cup|sleeve|collar|seam|panel|trim|scraps?)s?\\b)", 'g'), (m, d, adj, cloth) => {
+      const root = cloth.replace(/s$/, ''), hits = all.filter(p => new RegExp('\\b' + root, 'i').test(p) || root === 'denim' && /\bjeans\b/i.test(p) || root === 'terrycloth' && /robe\b/i.test(p));
+      return hits.length === 1 ? d + ' ' + hits[0].split(',')[0].toLowerCase() : m;
+    });
+  }
+  const G = new RegExp("(?:\\b(my|your|his|her|their|the|a|an|this|that|these|those|one|both|some|\\w+'s)\\s+)?\\b((?:(?!(?:and|or|of|off|on|in|into|to|up|down|over|from|with|at|my|your|his|her|the|a|an|i|you|it|them|then|out|is|are|was|were|back|around|under|beneath|through|as|by|for|that|which|this|" + Object.keys(_RR_VERB).join('|') + '|' + [...new Set(Object.values(_RR_VERB))].join('|') + ")\\b)[\\w'-]+,?\\s+){0,4}?)((?:(?:" + _RR_G + ")\\s+)*(?:" + _RR_G + "))\\b(?!\\s+(?:strap|hem|collar|zipper|band|button|pocket|sleeve|waistband|fabric|lace|rack|closet|drawer|shop|store|change|party|code|room|rehearsal|department|hanger|rod|line)s?\\b)", 'g');
   for (const raw of t.split(/(?<=[.!?;])\s+|\n+|\s+—\s*|\s--?\s/)) {
     const s = raw.replace(/\bwithout (?:a word|(?:any |much )?hesitat\w+|(?:another|further) \w+|thinking|looking|breaking [\w ]+contact|meeting [\w ]+(?:eyes|gaze))\b/g, ' ').trim();
     if (!s || _RR_OTHER.test(s)) continue;
     const P = [];   // garments become @0 @1 ..., "clothes" @all, pronouns @it
     let u = s.replace(/[.!?;]+\s*$/, '').replace(G, (m0, d, adj, g) => { if (/^(?:slip|tie|suit|belt|cap|watch|cage|top|tank|button-?(?:up|down)|sweats|halter|vest|harness)$/.test(g) && !d) return m0; P.push({ d: d || '', p: ((adj || '') + g).replace(/,/g, '').replace(/\s+/g, ' ').trim(), g }); return ' @' + (P.length - 1) + ' '; });
-    u = u.replace(new RegExp('\\b(?:(?:my|all my|all the|all of my|the|own|his|her) )*' + _RR_ALL + '\\b', 'g'), ' @all ').replace(/\b(?:the|this|that|my) (?:\w+ )?(?:fabric|garment|material|cloth|cotton|offending \w+)\b/g, ' @it ').replace(/\b(?:it|them|those)\b(?! (?:is|are|was|were|feels?|all right|'))/g, ' @it ').replace(/\b[a-z]+\b/g, w => Object.hasOwn(_RR_VERB, w) ? _RR_VERB[w] : w).replace(/\s+/g, ' ');
+    u = u.replace(new RegExp('\\b(?:(?:my|all my|all the|all of my|the|own|his|her) )*' + _RR_ALL + '\\b', 'g'), ' @all ').replace(/\b(?:the|this|that|my) (?:\w+ )?(?:fabric|garment|material|cloth|cotton|offending \w+)\b/g, ' @it ').replace(/(?<!@)\b(?:them|those)\b(?! (?:is|are|was|were|feels?|all right|'))/g, ' @them ').replace(/(?<!@)\bit\b(?! (?:is|are|was|were|feels?|all right|'))/g, ' @it ').replace(/\b[a-z]+\b/g, w => Object.hasOwn(_RR_VERB, w) ? _RR_VERB[w] : w).replace(/\s+/g, ' ');
     u = u.replace(/(@\w+)(?:,? (?:and |then )?(?:my |the )?(@\d+))+/g, m => m.match(/@\w+/g).join('+'));   // lists
-    let dead = false, lastAct = null;
-    u = u.replace(/\bnothing (?:more |else )?(?:but|than|except)\b/g, 'only').replace(/\b(?:shake|brush|laugh|shrug|wave|play|sleep|pull|carry|show|call) @it off\b/g, (m, at, all) => /\b(?:thought|feeling|mind|idea|comment|words?|nerves|worry|doubt|question|embarrass\w*|tension|memor\w*|moment|sensation|remark|joke)\b/.test(all) || /^(?:shake|brush|laugh|wave|play|sleep|carry|call)/.test(m) ? 'dismiss' : m);
+    let dead = false, lastAct = null; const from = acts.length;
+    u = u.replace(/\bnothing (?:more |else )?(?:but|than|except)\b/g, 'only').replace(/\b(?:shake|brush|laugh|shrug|wave|play|sleep|pull|carry|show|call) @(?:it|them) off\b/g, (m, at, all) => /\b(?:thought|feeling|mind|idea|comment|words?|nerves|worry|doubt|question|embarrass\w*|tension|memor\w*|moment|sensation|remark|joke)\b/.test(all) || /^(?:shake|brush|laugh|wave|play|sleep|carry|call)/.test(m) ? 'dismiss' : m);
     for (const c0 of u.split(/[,:]|\b(?:and|then|before|after|while|as|until|but|so|because|when|where|which)\b/)) {
       const c = c0.trim(); if (!c) continue;
+      for (const m of c.replace(/@\d+/g, '@').matchAll(_RR_THINGS)) if (!m[1] && !/@/.test(c)) acts.push({ thing: true, many: /s$/.test(m[0]) && !/glass$/.test(m[0]) || /(?:feet|teeth|hair)$/.test(m[0]), soft: !_RR_PROP.test(m[0]), off: [], on: [], over: [], c });
+      const exact = /(?:^|\b(?:i|me|myself|down|am|now|stand|standing|there|sit|sitting|left|here|clad|dressed) )(?:\w+ )?(?:(?:clad|dressed|standing) )?(?:to|in) (?:\w+ )?(?:just|only|nothing but|nothing more than|nothing except)\b/.test(c) && !/\bfeel\w*\b/.test(c);
       const rest = /\bleav\w* (?:me|myself)\b(?: \w+){0,4} in\b|\b(?:leav\w* (?:me|myself)|(?:back|down|am|now|stand\w*|sit\w*|clad|dressed) (?:to|in)|in) (?:\w+ ){0,3}?(?:just|only|nothing but|nothing more than)\b|\b(?:left|leav\w* me) in\b|\bremain\w*\b(?! (?:of|to))|\bmy only (?:coverage|cover|covering|clothing|clothes|garments?|protection)\b|\bonly (?:thing|things|piece|pieces|garment|garments|coverage) (?:left|still|on|remaining|covering|between|i have)\b|\bstill (?:in place|firmly on|clinging to)\b/.test(c) || lastAct && lastAct.rest && /^(?:(?:my|a|the) )*(?:\w+ )?(?:@\d+\+?)+$/.test(c);
-      if (rest) { lastAct = { rest: true }; acts.push({ stay: (c.match(/@\d+/g) || []).map(k => ({ ...P[+k.slice(1)] })), off: [], on: [], over: [], c }); continue; }
+      if (rest) { const more = lastAct && lastAct.rest, stay = (c.match(/@\d+/g) || []).map(k => ({ ...P[+k.slice(1)] })); if (more && acts.at(-1).stay) { acts.at(-1).stay.push(...stay); if (new RegExp('\\b(?:' + _RR_CLOTH + ')\\b').test(c)) acts.at(-1).exact = false; acts.at(-1).c += ' + ' + c; } else acts.push({ stay, exact: exact && !new RegExp('\\b(?:' + _RR_CLOTH + ')\\b').test(c), off: [], on: [], over: [], c }); lastAct = { rest: true }; continue; }
+      { const m = /\b(?:help|guide|ease|slip|slide|bundle|wrap|settle|drape|put|pull|tug|lay|place|hang|throw|tuck) (?:(?:me|my (?:\w+ )?arms?|my \w+) (?:\w+ )?(?:in|into|inside) (?:the |a )?(?:\w+ ){0,2}?(@\w+)|(@\w+) (?:\w+ )?(?:around|over|on|onto|across) (?:me|my (?:\w+ )?(?:shoulders|body|frame|back|arms|head)))\b/.exec(c), k = m && (m[1] || m[2]); if (k && k !== '@all' && /\b(?:you|he|she|they|his|her|your|cody)\b/.test(c) && !/\b(?:not|never|\w+n't|almost|if|would|could|want\w*|try|tries|trying|offer\w*)\b/.test(c)) { acts.push({ dressed: [k === '@it' ? { it: true } : k === '@them' ? { it: true, many: true } : { ...P[+k.slice(1)] }], off: [], on: [], over: [], c }); lastAct = null; continue; } }
       if (_RR_NOT.test(c)) { dead = /\b(?:imagin\w*|pictur\w*|\w*dream\w*|visuali[sz]\w*|envision\w*|fantasi\w*|want\w*|if|would|could|will|going to|about to|think\w*|wish\w*)\b/.test(c); lastAct = null; continue; }
       if (dead) { if (/\bi\b/.test(c)) dead = false; else continue; }
       const T = '((?:@\\w+\\+?)+)', hit = (re, k = 1) => { const m = new RegExp(re.replace(/T/g, T)).exec(c); return m && m[k]; };
       const V = '(?:pull|peel|tug|yank|slide|slip|kick|toe|take|strip|shrug|shimmy|wriggle|wiggle|toss|throw|push|shove|lift|hoist|rip|tear|roll|drag|work|ease|fling|whip|draw|get|shake|snatch)';
-      const place = '(?:floor|ground|door|feet|ankles|carpet|rug|tiles?|chair|bed|couch|sofa|side|corner|heap|pile|sink|bench|desk|table|hamper|basket|nightstand|counter|sand|grass)';
+      const place = '(?:floor|ground|door|feet|ankles|carpet|rug|tiles?|chair|bed|couch|sofa|side|corner|heap|pile|hook|hanger|rack|railing|shelf|dresser|washer|dryer|machine|sink|bench|desk|table|hamper|basket|nightstand|counter|sand|grass)';
       let on = hit('\\b(?:put|pull|slip|tug|shrug|throw|slide|get|ease|yank|button|strap|toss|roll|draw|drag|step|work|wriggle|squeeze) (?:myself |me )?(?:back )?(?:on|into) (?:\\w+ ){0,2}?T') || hit('\\b(?:slip|step|shimmy|wriggle|wiggle|change|climb|squeeze|slide|dress|ease|swap|switch|get|crawl|tug|pull) (?:\\w+ ){0,2}?into (?:\\w+ ){0,2}?T')
-        || hit('\\b(?:put|pull|slip|tug|shrug|throw|slide|get|ease|yank|button|roll) T (?:back )?on\\b(?! (?:the|my|a|your) )') || hit('\\bdon (?:\\w+ )?T') || hit('\\b(?:dress|wrap|change|bundle)(?: \\w+)? in (?:\\w+ )?T') || hit('\\b(?:wrap|drape|tie|wind|loop|fasten|buckle|hang|throw|pull|tug|settle) T (?:\\w+ ){0,3}?(?:around|over|about|across|onto) (?:\\w+ ){0,2}?(?:me|myself|shoulders|waist|neck|hips|body|chest)\\b');
+        || hit('\\b(?:put|pull|slip|tug|shrug|throw|slide|get|ease|yank|button|roll) T (?:\\w+ly |right )?(?:back )?on\\b(?! (?:the|my|a|your) )') || hit('T (?:go|come) (?:right |straight )?(?:back )?on\\b(?! (?:the|a|my|your|his|her) )') || (/\b(?:slide|slip|push|ease|wedge|step|work|shove) (?:my |the |one |each )?(?:bare |left |right |other )?(?:foot|feet|toes) (?:back )?in(?:side)?$/.test(c) ? '@them' : null) || hit('\\bdon (?:\\w+ )?T') || hit('\\b(?:guide|help|ease|slip|slide) (?:me|my arms?) (?:\\w+ )?into (?:\\w+ ){0,2}?T') || hit('\\b(?:dress|wrap|change|bundle)(?: \\w+)? in (?:\\w+ )?T') || hit('\\b(?:wrap|drape|tie|wind|loop|fasten|buckle|hang|throw|pull|tug|settle) T (?:\\w+ ){0,3}?(?:around|over|about|across|onto) (?:\\w+ ){0,2}?(?:me|myself|shoulders|waist|neck|hips|body|chest)\\b');
+      on = on || hit('\\b(?:pull|draw|slip|tug|throw|slide|shrug|wear|button|zip|settle|get|put|buckle|fasten|tie) T (?:\\w+ ){0,3}?over (?:my |the )?(?:\\w+ )?@\\d');
       let over = hit('\\b(?:pull|tug|slip|slide|yank|lift|whip|peel|draw|drag|throw|ease|work) T (?:\\w+ ){0,2}?(?:over|past) (?:my|the) (?:head|shoulders?|face)');
       const up = !over && !on && hit('\\b(?:step|pull|tug|slide|shimmy|wriggle|work|roll) T (?:\\w+ )?up\\b(?: (?:my|over|the|past|to)\\b)');
-      const settles = hit('T (?:\\w+ ){0,3}?(?:settle|envelop|hug|drape|fall|hang|slide|slip|go|come|cover|cling|skim|swallow|engulf|pool|fit)\\w*(?: \\w+){0,4}? (?:over my|around my|on my|around me|me|on me|my (?:frame|skin|body|shoulders|curves|torso|chest))\\b');
-      let off = hit(V + ' (?:\\w+ ){0,2}?off (?:\\w+ ){0,3}?T') || hit(V + ' T (?:\\w+ ){0,4}?(?:off|away|aside)\\b') || hit('\\b(?:slip|step|shimmy|wriggle|wiggle|climb|get|strip|ease|slide|squirm|shrug|work|peel) (?:\\w+ ){0,2}?(?:out|free) (?:of )?(?:\\w+ ){0,2}?T')
-        || hit('\\b(?:remove|shed|discard|ditch|lose|strip|doff|unwrap|peel) (?:\\w+ ){0,2}?T') || hit('T (?:\\w+ ){0,3}?(?:fall|drop|pool|puddle|hit|land|flutter|slide|slip|join|crumple|gather|come|go)\\b(?: \\w+){0,4}? (?:' + place + '|off|away|down my (?:legs|thighs|hips))\\b') || hit('\\blet T (?:\\w+ )?(?:fall|drop|slide|slip|pool)\\b(?! (?:\\w+ ){0,5}(?:over|against|back|around|across|into place|down over))') || hit('\\b(?:toss|throw|kick|fling|drop|set|leave|hang|fold|push|slide|pull|tug|shove) T (?:\\w+ ){0,4}?(?:' + place + '|down (?:my|the) (?:legs|thighs|hips|arms|calves))\\b') || hit('\\bdrop T$') || hit('\\bT (?:come|go|be|is|are) (?:\\w+ )?off\\b') || hit('\\b(?:unhook|unclasp) T');
+      const settles = hit('T (?:\\w+ ){0,3}?(?:settle|envelop|hug|drape|fall|hang|slide|slip|go|come|cover|cling|skim|swallow|engulf|pool|fit)\\w*(?: \\w+){0,4}? (?:(?:over|around|on) my\\b(?! (?:\\w+ )?(?:forearms?|arms?|lap|hands?|wrists?|knees?|fingers?|palms?)\\b)|around me|me|on me|my (?:frame|skin|body|shoulders|curves|torso|chest))\\b');
+      let off = hit('T (?:\\w+ ){0,2}?(?:peel|slip|slide|come|fall|drop|tumble|tear|fly|glide|melt|give) (?:\\w+ )?(?:off|away|free|to @)\\b(?! (?:over|across|around|on) )') || hit(V + ' (?:\\w+ ){0,2}?off (?:\\w+ ){0,3}?T') || hit(V + ' T (?:\\w+ ){0,4}?(?:off|away|aside)\\b') || hit('\\b(?:slip|step|shimmy|wriggle|wiggle|climb|get|strip|ease|slide|squirm|shrug|work|peel) (?:\\w+ ){0,2}?(?:out|free) (?:of )?(?:\\w+ ){0,2}?T')
+        || hit('\\b(?:remove|shed|discard|ditch|lose|strip|doff|unwrap|peel) (?:\\w+ ){0,2}?T') || hit('T (?:\\w+ ){0,3}?(?:fall|drop|pool|puddle|hit|land|flutter|slide|slip|join|crumple|gather|come|go)\\b(?: \\w+){0,4}? (?:' + place + '|off|away|down my (?:legs|thighs|hips))\\b') || hit('\\blet T (?:\\w+ )?(?:fall|drop|slide|slip|pool)\\b(?! (?:\\w+ ){0,5}(?:over|against|back|around|across|into place|down over))') || hit('\\b(?:toss|throw|kick|fling|drop|set|leave|hang|fold|push|slide|pull|tug|shove|peel|work|shimmy|drag|yank|roll|drape) T (?:\\w+ ){0,4}?(?:' + place + '|down (?:my|the) (?:legs|thighs|hips|arms|calves))\\b') || hit('\\bdrop T$') || hit('T (?:come|go|be|is|are) (?:\\w+ )?off\\b') || hit('T (?:i |you |he |she )?(?:\\w+ )?(?:lie|lies|lay|sits?|rests?) (?:\\w+ )?(?:in a (?:\\w+ )?(?:heap|pile|puddle)|on the (?:floor|ground)|discarded)\\b') || hit('T (?:is|are|was|were) (?:\\w+ )?(?:gone|discarded|in a (?:pile|heap)|on the (?:floor|ground))\\b') || hit('\\b(?:unhook|unclasp|unclip|unsnap|unstrap) T') || hit('T (?:\\w+ )?join (?:@?\\w+ ){0,4}?(?:pile|heap|floor|ground)\\b');
       if (/\b(?:tight(?:er|ly)?|closer?|closed|back (?:into place|down|up)|into place|further|lower|higher|straight|in place|away from|just high enough|a (?:little|bit)|slightly|bunch\w*)\b/.test(c) && !/\boff\b|over my head|\bout of\b/.test(c)) { off = over = null; }
       if (/\b(?:pull|tug|yank) (?:\w+ )?(?:at|on) @/.test(c) && !/\boff\b/.test(c) && !/\bpull on @|\bpull on my @/.test(c)) { on = off = null; }
       if (/\bon (?:my )?@\w+ (?:hem|edge)/.test(c)) on = null;
+      if (on && /\b(?:about|of|like|than|from|without|for) (?:me |my )?(?:put|pull|slip|get|wear|step|throw|shrug|tug)\b/.test(c)) on = null;   // "something about putting it back on"
+      { const low = !on && !off && !over && hit('\\b(?:pull|yank|tug|drag|slide|push|shove|work|peel|shimmy|roll) (?:\\w+ )?down T') || hit('\\b(?:pull|yank|tug|drag|slide|push|shove|work|peel|shimmy|roll) T (?:\\w+ )?down\\b(?! (?:over|to cover|a |my (?:front|back|chest|belly|stomach)))'), g = low && low.split('+').map(k => P[+k.slice(1)]?.g || ''); if (low && !/\b(?:knees?|thighs|a (?:little|bit|touch|fraction|few)|half|enough|slightly|further|lower|inch|inches)\b/.test(c) && g.every(x => /^(?:pants|jeans|trousers|slacks|chinos|joggers|sweatpants|yoga pants|leggings|panties|panty|thong|briefs|boxers|boxer[- ]briefs|underwear|undies|g-?string|tights|pantyhose|stockings|bottoms|loincloth|breeches)$/.test(x))) off = low; }
+      { const under = on || over || /\b(?:pull|draw|slip|slide|tug|throw|shrug|wear|zip|button) @\w+ (?:\w+ )?(?:over|on top of) @/.test(c) ? hit('\\b(?:over|on top of) (?:\\w+ )?(@\\d+(?:\\+@\\d+)*)') : null; if (under && under !== on && under !== over) acts.push({ stay: under.split('+').map(k => ({ ...P[+k.slice(1)] })), under: true, off: [], on: [], over: [], c }); }
+      if (off && /\b(?:from|out of|through) (?:my|the|your|his) (?:hands?|fingers?|grip|grasp|palms?)\b/.test(c)) off = null;
+      if (off && /\b(?:pool|puddle|bunch|gather|crumple)\b/.test(c) && /\b(?:ankles|feet|shoes|sneakers|boots|calves)\b/.test(c) && !/\b(?:let|off|step|kick|push|pull|slide|drop|fall|unzip|unbutton|leave)\b/.test(c) && !(lastAct && (lastAct.off?.length || lastAct.over?.length))) off = null;
+      if (off && /\boff (?:one|a|my (?:left|right|other)) (?:\w+ )?(?:side|shoulder|arm|hip|foot)\b/.test(c)) off = null;
+      if (/\baside\b/.test(c) && /\b(?:pull|tug|push|slide|yank|shove|nudge|hook) /.test(c) && !/\boff\b/.test(c)) off = null;
+      if (!off && !on && !over) off = hit('T (?:\\w+ )?(?:fall|slip|slide|tear|drop) (?!loose)(?:\\w+ )?(?:away )?(?:from|off) my (?:shoulders|body|frame|hips|chest|legs)\\b');
       if (/@\w+ (?:\w+ )?up\b/.test(c) && !/\boff\b|over (?:my|the) head/.test(c)) off = null;
-      const who = /\b(i|you|he|she|they|cody)\b/.exec(c)?.[1] || null, get = x => (x || '').split('+').filter(Boolean).map(k => k === '@all' ? { all: true } : k === '@it' ? { it: true } : { ...P[+k.slice(1)] });
+      const who = /\b(i|you|he|she|they|cody)\b/.exec(c)?.[1] || null, get = x => (x || '').split('+').filter(Boolean).map(k => k === '@all' ? { all: true } : k === '@it' ? { it: true } : k === '@them' ? { it: true, many: true } : { ...P[+k.slice(1)] });
       if (!off && !on && !over && settles) { acts.push({ settles: get(settles), off: [], on: [], over: [], c }); continue; }
       if (on) over = null;   // "pull it on over my head" is one act
       if (up && !off) { acts.push({ up: get(up), off: [], on: [], over: [], c }); continue; }
       if (off || on || over) {
         lastAct = { off: get(off), on: get(on), over: get(over), swap: /\b(?:change|swap|switch)\b/.test(c), who, c };
         if (on && off && on === off) lastAct.on = [];
+        done = lastAct;
         acts.push(lastAct);
       } else {
         const only = /^(?:(?:my|the|finally|also|even|lastly|both) )*((?:@\d+\+?)+)(?: (?:too|follow|next|as well|go next|come next))?$/.exec(c) || /^((?:@\d+\+?)+) (?:follow|go|come)\b/.exec(c);
-        if (only && lastAct && !lastAct.rest) acts.push({ ...lastAct, off: lastAct.off.length ? get(only[1]) : [], on: lastAct.off.length ? [] : get(only[1]), over: [], c });
+        const base = lastAct && !lastAct.rest ? lastAct : only && /\b(?:next|follow|too|as well)\b/.test(c) ? done : null;
+        if (only && base) { const off = base.off.length || base.over.length; acts.push({ ...base, off: off ? get(only[1]) : [], on: off ? [] : get(only[1]), over: [], c }); }
         else { acts.push({ seen: get((c.match(/@\d+/g) || []).join('+')), off: [], on: [], over: [], c }); if (/\bi\b/.test(c)) lastAct = null; }
       }
     }
-    if (/\b(?:naked|nude)\b/.test(s) && /\b(?:stand|sit|am|i|lie|kneel|leav\w+|until|now|completely|fully|totally|utterly|entirely|stark)\b/.test(s) && !/\b(?:not|never|\w+n't|almost|nearly|half|practically|basically|feel\w*|like|if|might|would|could|imagin\w*|you|your|his|cody\w*|get|be)\b/.test(s)) acts.push({ bare: true, off: [], on: [], over: [], c: s });
+    const nk = /\b(?:naked|nude|bare)\b(?: \w+){0,2}? (from the waist (down|up)|below the waist|above the waist)|\b(?:naked|nude)\b(?: \w+)?,? (?:(in|under|underneath|beneath)|except(?: for)?|but for|save(?: for)?|apart from|aside from|other than)\b/.exec(s), idle = /\b(?:not|never|\w+n't|almost|nearly|half|practically|basically|feel\w*|like|if|might|would|could|imagin\w*)\b/;
+    if (nk && nk[1] && /\bknees\b/.test(s)) { }
+    else if (nk && (nk[3] && nk[3] !== 'in') && !/\b(?:naked|nude)\b[^@]{0,30}\b(?:under|underneath|beneath) (?:\w+ )?@\d/.test(u)) { }
+    else if (nk && !idle.test(s)) {
+      const half = nk[1] && (nk[2] === 'up' || /above/.test(nk[1]) ? 'up' : 'down');
+      if (half) acts.push({ bare: half, off: [], on: [], over: [], c: s });
+      else { const at = u.search(/\b(?:naked|nude)\b/), stay = (u.slice(at).match(/@\d+/g) || []).map(k => ({ ...P[+k.slice(1)] })).filter(x => !/^(?:your|his)$/.test(x.d)); if (stay.length) acts.push({ stay, exact: true, bareElse: true, off: [], on: [], over: [], c: s }); }
+    } else if (/\b(?:naked|nude)\b/.test(s) && /\b(?:stand|sit|am|i|lie|kneel|leav\w+|until|now|completely|fully|totally|utterly|entirely|stark)\b/.test(s) && !/\b(?:not|never|\w+n't|almost|nearly|half|practically|basically|feel\w*|like|if|might|would|could|imagin\w*|you|your|his|cody\w*|get|be)\b/.test(s)) acts.push({ bare: true, off: [], on: [], over: [], c: s });
+    for (const a of acts.slice(from)) a.si = si; si++;
   }
   return acts;
 }
@@ -22970,51 +23022,77 @@ function _readReplyOutfit(state, text, name, said) {
   let on = start.slice(), stash = (state._prose_clothing_stash || []).slice(), last = null;
   const dec = state._outfit_decision || {}, fixed = new Set((dec.off || []).concat(dec.put_on || []).map(p => p.toLowerCase()));
   const said1 = _replyOffer(said), stem = w => w.replace(/s$/, ''), head = p => stem(_outfitWords(p.split(',')[0]).at(-1) || '');
+  // "the robe" for the bathrobe held out, "the jacket" for the coat
+  const KIN = [['jacket', 'coat', 'blazer', 'parka'], ['sweatpant', 'jogger', 'sweat', 'trouser', 'pant'], ['tee', 'shirt'], ['sweatshirt', 'hoodie', 'jumper', 'sweater', 'pullover'], ['shoe', 'sneaker', 'trainer', 'boot', 'heel', 'pump'], ['gown', 'dress']];
+  const recent = [], kin = (a, b) => a === b || Math.min(a.length, b.length) > 3 && (a.endsWith(b) || b.endsWith(a)) || KIN.some(k => k.includes(a) && k.includes(b)), offered = (p, d) => said1.find(o => head(o) === head(p)) || (/^(?:a|an|my|some)$/.test(d || '') ? undefined : said1.find(o => kin(head(o), head(p)) && !other(p, o)));
+  const PLAIN = /^(?:old|own|other|same|familiar|usual|original|favou?rite|damp|wet|dry|clean|soft|warm|cool|heavy|worn|discarded|poor|stupid|damn|little|tiny|tight|loose|thin|matching|pair|of|the|my|scuffed|crumpled|abandoned|big|comfy)$/;
+  const COLOR = /^(?:black|white|red|pink|blue|green|yellow|purple|gr[ae]y|gold|silver|brown|navy|orange|beige|cream|teal|denim|leather|lace|silk|sequin|satin|velvet)$/;
+  const other = (p, q) => { const a = _outfitWords(p.split(',')[0]).map(stem), b = _outfitWords(q).map(stem), ca = a.filter(w => COLOR.test(w)), cb = b.filter(w => COLOR.test(w)); return ca.length > 0 && cb.length > 0 && !ca.some(w => cb.includes(w)); };
   const find = (list, x) => { const r = _matchWornTarget(list, x.p); if (r.length) return r; return []; };
-  const drop = i => { stash.push(on[i]); on.splice(i, 1); };
+  const drop = i => { recent.push(on[i]); stash.push(on[i]); on.splice(i, 1); };
   const kinds = p => { const k = _wornKind(p); return k === 'full' ? ['full', 'top', 'warm', 'bottom'] : k === 'top' || k === 'warm' ? ['top', 'warm', 'full'] : k === 'bottom' ? ['bottom', 'full'] : [k]; };
   const added = [], 
     // the piece held out just now, even when one of the same kind is worn: "the oversized sweater you held out", not "my sweater"
-    offerFor = x => { const o = x.p && x.d !== 'my' && said1.find(o => head(o) === head(x.p)); if (!o) return null; const same = on.find(q => head(q) === head(o)); if (!same) return o; if (same.split(',')[0].toLowerCase() === o) return null; const w = _outfitWords(x.p).slice(0, -1), has = p => w.every(t => _outfitWords(p.split(',')[0]).includes(t)); return has(o) && (!w.length || !has(same)) ? o : null; },
+    offerFor = x => { const o = x.p && x.d !== 'my' && (said1.find(o => head(o) === head(x.p)) || !find(on, x).length && offered(x.p)); if (!o) return null; const same = on.find(q => head(q) === head(o)); if (!same) return o; if (same.split(',')[0].toLowerCase() === o) return null; const w = _outfitWords(x.p).slice(0, -1), has = p => w.every(t => _outfitWords(p.split(',')[0]).includes(t)); return has(o) && (!w.length || !has(same)) ? o : null; },
     isOn = x => !offerFor(x) && find(on, x).length > 0;
   const wear = (x, swap) => {
+    if (/'s$/.test(x.d || '') && !offered(x.p || '') && !/^(?:cody|dad|mom|friend|brother|sister|boyfriend|girlfriend|husband|wife|boss|roommate)'s$/.test(x.d)) return;
     if (x.all) { const back = (state._outfit_own || []).filter(p => stash.includes(p) && !on.includes(p)); for (const p of back) { on.push(p); stash.splice(stash.indexOf(p), 1); } return; }
     let p = null;
-    if (x.it) { if (!last) p = said1[0] || null; else if (last.worn) return; else p = said1.find(o => head(o) === head(last.p)) || stash.find(q => head(q) === head(last.p)) || last.p; }
+    if (x.it) { const l = ref(x); if (!l || l.thing) p = said1[0] || null; else if (l.group) { for (const y of l.group) wear(y, swap); return; } else if (l.worn) return; else p = offered(l.p, l.d) || !/^(?:new|fresh|other|different)\b/.test(l.p) && stash.find(q => head(q) === head(l.p) && !other(l.p, q)) || l.p; }
     else {
       if (on.some(q => _outfitWords(q.split(',')[0]).map(stem).includes(head(x.p))) && !offerFor(x)) return;
-      const h = head(x.p), offer = said1.find(o => head(o) === h), st = find(stash, x);
+      const h = head(x.p), offer = offered(x.p, x.d), st = /^(?:new|fresh|other|different)\b/.test(x.p) ? [] : find(stash, x).filter(i => !other(x.p, stash[i]));
       if (offer && x.d !== 'my') p = offer; else if (st.length) p = stash[st.at(-1)]; else if (offer) p = offer;
       else { const w = find(on, x); if (w.length && head(on[w[0]]) === h) return; p = x.p; if (/^(?:belt|tie|slip|collar|cap|heel|sock|shoe|boot|watch|suit|top)$/.test(p) && x.d !== 'a') return; }
     }
+    if (x.it && p && !offered(p) && find(on, { p }).some(i => head(on[i]) === head(p) && !other(p, on[i]))) return;
     if (!p || on.some(q => q.toLowerCase() === p.toLowerCase()) || fixed.has(p.toLowerCase()) || (dec.off || []).some(q => head(q) === head(p))) return;
-    if (swap || _wornKind(p) === 'full' && !/robe|gown|apron|cloak/.test(p)) { const ks = kinds(p); for (let i = on.length - 1; i >= 0; i--) if (ks.includes(_wornKind(on[i])) && !added.includes(on[i])) drop(i); }
+    if (_wornKind(p) === 'shoes') for (let i = on.length - 1; i >= 0; i--) if (_wornKind(on[i]) === 'shoes' && !kept(i)) drop(i);
+    if (swap || _wornKind(p) === 'full' && !/robe|gown|apron|cloak/.test(p)) { const ks = kinds(p); for (let i = on.length - 1; i >= 0; i--) if (ks.includes(_wornKind(on[i])) && !added.includes(on[i]) && !kept(i)) drop(i); }
     const at = stash.indexOf(p); if (at >= 0) stash.splice(at, 1);
-    on.push(p); added.push(p); last = { p, worn: true };
+    on.push(p); added.push(p); note([{ p }], true);
   };
   const undress = x => {
     if (x.it && (dec.off || []).length) return false;   // "it falls away" is the piece the engine just took off
     if (x.all) { for (let i = on.length - 1; i >= 0; i--) if (!added.includes(on[i]) && !kept(i)) drop(i); return true; }
-    const y = x.it ? last && (last.worn || find(on, last).length) ? last : null : x; if (!y) return false;
+    const l = x.it && ref(x); if (l && !l.group && /^(?:your|his|her|their|\w+'s)$/.test(l.d || '')) return false; if (l && l.group) { let any = false; for (const y of l.group) any = undress(y) || any; return any; }
+    const y = x.it ? l && !l.thing && (l.worn || find(on, l).length) ? l : null : x; if (!y) return false;
     const hits = find(on, y).filter(i => !kept(i) || y.p && head(on[i]) === head(y.p) && !stays.some(z => z.p && head(z.p) === head(y.p))); if (!hits.length) return false;
+    if (x.it) { const under = { bra: ['top', 'warm', 'full'], low: ['bottom', 'full'] }; if (hits.some(i => (under[_wornKind(on[i])] || []).length && on.some(q => under[_wornKind(on[i])].includes(_wornKind(q)) && !/\b(?:skirt|dress|gown|robe|apron)\b/i.test(q)))) return false; }
     for (const i of [...hits].sort((a, b) => b - a)) if (!fixed.has(on[i].toLowerCase())) drop(i);
     return true;
   };
-  const acts = _replyActs(text, name), stays = acts.flatMap(a => a.stay || []);
+  // what "it" and "them" stand for right now
+  let one = null, many = null, now = 0, cur = '';
+  const note = (l, worn) => { l = l.filter(x => x.p); for (const x of l) { const h = x.p.split(',')[0].toLowerCase(), v = { p: x.p, d: x.d, worn: typeof worn === 'function' ? worn(x) : worn }; if (_RR_PLURAL.test(h) && !_RR_ONE.test(h.split(' ').at(-1))) many = v; else one = v; last = v; } if (l.length > 1) many = { group: l }; };
+  const ref = (x, c) => { const v = x.many ? many : one; if (v && v.thing) return !v.soft || now <= v.si && !/\boff\b|\bout of\b|\binto\b|over (?:my|the) head|\b(?:foot|feet|toes) (?:back )?in(?:side)?$/.test(c || cur) ? v : last; return v || last; };
+  const acts = _replyActs(text, name, { on: start, off: stash, offer: said1 }), stays = acts.flatMap(a => a.stay || []);
   const kept = i => stays.some(x => x.p && find(on, x).includes(i));
   for (const a of acts) {
-    if (a.stay) { for (const x of a.stay) { const at = find(on, x); if (!at.length) { const h = find(stash, x); if (h.length && start.includes(stash[h.at(-1)])) { on.push(stash[h.at(-1)]); stash.splice(h.at(-1), 1); } } } continue; }
+    now = a.si; cur = a.c;
+    if (a.thing) { if (a.many) many = { thing: true, soft: a.soft, si: a.si }; else one = { thing: true, soft: a.soft, si: a.si }; continue; }
+    if (a.stay) { for (const x of a.stay) { const at = find(on, x); if (!at.length) { const h = find(stash, x); if (h.length && start.includes(stash[h.at(-1)])) { on.push(stash[h.at(-1)]); stash.splice(h.at(-1), 1); } } }
+      if (a.exact) {   // "in just my bra and heels": the layers above what is named are off
+        const named = a.stay.flatMap(x => find(on, x)), ks = named.map(i => _wornKind(on[i])), outer = ['outer', 'top', 'warm', 'full', 'bottom'], inner = ['bra', 'low'], go = ks.some(k => outer.includes(k)) ? a.bareElse ? outer.concat(inner) : outer : ks.some(k => inner.includes(k)) ? outer : outer.concat(inner);
+        if (named.length && a.stay.every(x => !x.p || find(on, x).length)) for (let i = on.length - 1; i >= 0; i--) if (!named.includes(i) && go.includes(_wornKind(on[i])) && !added.includes(on[i]) && !fixed.has(on[i].toLowerCase())) drop(i);
+      }
+      if (!a.under) note(a.stay, true); continue; }
+    if (a.bare === 'down' || a.bare === 'up') { const go = a.bare === 'down' ? ['bottom', 'low'] : ['top', 'warm', 'bra', 'outer']; for (let i = on.length - 1; i >= 0; i--) if (go.includes(_wornKind(on[i])) && !added.includes(on[i]) && !fixed.has(on[i].toLowerCase())) drop(i); continue; }
     if (a.bare) { if (!dec.put_on?.length) for (let i = on.length - 1; i >= 0; i--) if (!added.includes(on[i])) drop(i); continue; }
-    for (const x of a.seen || []) if (x.p) last = { p: x.p, d: x.d, worn: isOn(x) };
+    note(a.seen || [], isOn);
     const mine = x => !/^(?:your|his|her|their|\w+'s)$/.test(x.d || '');
-    for (const x of a.up || []) { const w = x.it ? !last || last.worn : isOn(x); if (!w) wear(x, false); }
+    for (const x of a.up || []) { const l = ref(x), w = x.it ? !l || l.worn || l.thing : isOn(x); if (!w) wear(x, false); }
+    for (const x of a.dressed || []) { const l = x.it && ref(x), p = x.it ? l && !l.thing && l.p || said1[0] : x.p, o = p && (offered(p) || !x.it && /^(?:a|an|some|another|the)$/.test(x.d) && p); if (o && !on.some(q => head(q) === head(o))) { wear({ p: o, d: 'the' }, false); note([{ p: o }], true); } }
     for (const x of a.settles || []) {   // "the shirt slides over my head and settles": only something new that was held out
-      const p = x.it ? last && !last.worn && last.p : x.p; if (!p) continue;
-      if (said1.some(o => head(o) === head(p)) && !on.some(q => head(q) === head(p))) { wear({ p, d: 'the' }, false); last = { p, worn: true }; }
+      const l = ref(x), p = x.it ? l && !l.worn && !l.thing && l.p : x.p; if (!p) continue;
+      if (offered(p) && !on.some(q => head(q) === head(offered(p)))) { wear({ p, d: 'the' }, false); note([{ p }], true); }
     }
-    for (const x of a.off) if (x.all && a.who !== 'i' && !/^(?:\w+ ){0,2}(?:remove|shed|strip|take|peel|pull|toss|drop|kick|slip|slide|shrug)\b/.test(a.c)) continue; else if (mine(x)) { undress(x); if (x.p) last = { p: x.p, worn: false }; }
-    for (const x of a.on) { wear(x, a.swap); if (x.p) last = { p: x.p, worn: true }; }
-    for (const x of a.over) { const w = x.it ? last && last.worn : x.p && isOn(x); if (x.all) undress(x); else if (w) { if (mine(x)) undress(x); } else wear(x, false); }
+    for (const x of a.off) if (x.all && a.who !== 'i' && !/^(?:\w+ ){0,2}(?:remove|shed|strip|take|peel|pull|toss|drop|kick|slip|slide|shrug)\b/.test(a.c)) continue; else if (mine(x)) undress(x);
+    if (a.off.length) note(a.off, false);
+    for (const x of a.on) wear(x, a.swap);
+    if (a.on.length) note(a.on, true);
+    for (const x of a.over) { const l = x.it && ref(x), w = x.it ? l && l.worn : x.p && isOn(x); if (x.all) undress(x); else if (w) { const g = x.it ? l : x, was = g.p ? find(on, g) : []; if (mine(x) && !was.some(i => added.includes(on[i]))) undress(x); } else { const g = x.it ? l && !l.thing && l.p : x.p; if (!(g && recent.some(q => kin(head(q), head(g)) && !other(g, q)))) wear(x, false); } }
   }
   return key(on) === key(start) ? null : { items: on, stash };
 }
@@ -23332,7 +23410,7 @@ function handleResponse({assistantText, userText, state, events, config, followU
   // is the pill or "it", and the sentence carries no refusal, negation or hedge.
   if (!followUp && !state._declared_intake) {
     var _pend = (state._xr_pending_pill && state._xr_pending_pill.color) || (typeof state._pending_pill === 'string' ? state._pending_pill : null);
-    if (_pend && _pend !== state.active_pill && _takesPill(String(assistantText || '').split(/<scene_state\b|\[SCENE_STATE\]/i)[0], state._chosen_name || state._card_name, state._plan_takes)) {
+    if (_pend && _pend !== state.active_pill && _takesPill(String(assistantText || '').split(/<scene_state\b|\[SCENE_STATE\]/i)[0], state._chosen_name || state._card_name, state._plan_takes, userText)) {
       state._declared_intake = _pend;
       console.log('[XCW] Declared intake (prose): ' + _pend);
     }
@@ -23922,10 +24000,11 @@ function _applyTxSummaries(messages, state) {
   }
   // Find the longest assistant message — that's the TX wall
   var longestIdx = -1;
-  var longestLen = 0;
+  var longestLen = 0, spoken = false;
   for (var i = 0; i < messages.length; i++) {
     var m = messages[i];
-    if (m && m.role === 'assistant' && m.content && m.content.length > longestLen) {
+    if (m && m.role === 'user') spoken = true;
+    if (m && spoken && m.role === 'assistant' && m.content && m.content.length > longestLen) {
       longestLen = m.content.length;
       longestIdx = i;
     }
@@ -23943,7 +24022,7 @@ function _applyTxSummaries(messages, state) {
       // v7.24.3 — local prose mode: the summary is plain narration, not a <tx-result> tag to copy
       var _sumText = summary;
       if (_LOCAL_PROSE_MODE && !(typeof globalThis !== 'undefined' && globalThis.XCW_LOCAL_PROSE === false)) {
-        _sumText = (state._intake_consent === 'covert' ? '*My body changed: ' : '*I swallowed the pill and the change ran its course: ') + String(summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').replace(/\s*Settled\.?\s*$/, '').trim() + '. It is finished; this is my body now.*';
+        _sumText = (state._intake_consent === 'covert' ? '*My body changed: ' : '*I swallowed the ' + (state.active_pill ? state.active_pill + ' ' : '') + 'pill you gave me, so it is gone, and the change ran its course: ') + String(summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').replace(/\s*Settled\.?\s*$/, '').trim() + '. It is finished; this is my body now.*';
       }
       copy.content = _sumText;
       out.push(copy);
@@ -25256,10 +25335,12 @@ function processTurn({systemText, messages, state, personaState, config, chatId,
 
   // ── Message condenser: dedup older messages into narrative beats,
   //    scrub body-catalog terms from recent assistant messages ──
-  var _recentCount = state._pill_descriptor_this_turn ? 1 : 5;   // v7.12.1 — 3→5: more recent in-voice context helps the voice hold around/after a TX (TX turn itself stays collapsed at 1)
+  var _pfRecent = Number(typeof globalThis !== 'undefined' && globalThis.XCW_PROFILE && globalThis.XCW_PROFILE.recent_turns) || 5;
+  var _recentCount = state._pill_descriptor_this_turn ? 1 : _pfRecent;   // v7.12.1 — 3→5: more recent in-voice context helps the voice hold around/after a TX (TX turn itself stays collapsed at 1)
   var _allChat = (scrubResult.didScrub ? scrubResult.messages : messages || [])
     .filter(function(m) { return m && (m.role === 'user' || m.role === 'assistant'); });
   var _keepCount = _recentCount * 2;
+  if (_recentCount > 5 && _allChat.length > _keepCount) { var _over = Math.ceil((_allChat.length - _keepCount) / 10) * 10; _keepCount = Math.max(10, _allChat.length - _over); }
   var _olderMsgs, _recentMsgs;
   if (state._scene_jump_this_turn && _allChat.length > 1) {
     // v7.9.5 — scene-jump: collapse the live window to JUST the marker message, so the
@@ -26340,11 +26421,11 @@ function _localizeNotes(res, state, rs) {
         var _thr = (rs && rs.arousal_system && rs.arousal_system.thresholds) || {}, _tk = null;
         Object.keys(_thr).sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10); }).forEach(function (k) { if (_ar >= parseInt(k, 10)) _tk = k; });
         var _tn = _tk != null ? _thr[_tk] : null;
-        var _arTxt = _ar < 10 ? 'not turned on: no arousal, heat, wetness or wanting sex in this reply'
+        var _arTxt = _ar < 10 ? 'calm'
           : (_tn ? String(_tn.label || '').replace(/_/g, ' ') + ': ' + String(_tn.note || '').replace(/\.\s*$/, '') : 'aroused');
         var _sp = String(res.systemPrompt || '');
         var _react = (_sp.match(/^REACTION\s*[—-]\s*(.+)$/m) || [])[1];
-        var _lv = 'Note on ' + _nmL + ' right now: arousal ' + _ar + '/100, ' + _arTxt + '.';
+        var _lv = _ar < 10 ? 'Note on ' + _nmL + ' right now: calm, with the mind on what is happening and not on sex.' : 'Note on ' + _nmL + ' right now: arousal ' + _ar + '/100, ' + _arTxt + '.';
         // v7.26.1 — masculinity on the absolute scale for every character, trans or not (Cody 12/19: "100 is full
         // masculen and 0 full fem").
         var _mc = Number(state.masculinity);
@@ -26354,6 +26435,7 @@ function _localizeNotes(res, state, rs) {
           _lv += ' Masculinity: ' + _mc + '/100 (100 = fully masculine, 0 = fully feminine), ' + _mcTxt + ' in manner, not in body.';
         }
         if (state.active_pill || state._pill_count || state.identity === 0) {
+          if (state.active_pill && state._intake_consent !== 'covert') _lv += ' The ' + state.active_pill + ' pill is already swallowed, none is left.';
           _lv += ' About returning to the previous form: ' + _identityWord(state.identity) + '.';
         }
         if (_react) _lv += ' ' + _react.trim().replace(/\.$/, '').replace(/^./, function (c) { return c.toUpperCase(); }) + '.';
@@ -26419,7 +26501,7 @@ function _localizeNotes(res, state, rs) {
         var _done = String(state._tx_summary).replace(/<\/?[a-zA-Z][\w-]*[^>]*>/g, '').trim();
         var _nm = res.name || 'She';
         res.inject = (res.inject || []).concat([{ position: 'after_last_user', text:
-          (state._intake_consent === 'covert' ? 'Note: ' : 'Note: the pill was already swallowed and ') + _nm + "'s transformation already finished in the last reply (" + _done + ') '
+          (state._intake_consent === 'covert' ? 'Note: ' : 'Note: the ' + (state.active_pill ? state.active_pill + ' ' : '') + 'pill is already swallowed, there is none left anywhere, and ') + _nm + "'s transformation already finished in the last reply (" + _done + ') '
           + 'The body is final. '
           + 'Write ' + _nm + "'s answer to what you just said: \"I\" is " + _nm + ' (never "she" or "he") and "you" is the user; never write the user\'s actions or thoughts. Answer in a few sentences.' }]);
       }
